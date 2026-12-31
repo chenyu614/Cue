@@ -136,6 +136,17 @@ def test_quark_missing_cookie_raises_auth_error():
         QuarkDirect({"cookie": ""})
 
 
+def test_quark_client_uses_default_tls_context():
+    """Regression: the X25519-only context used for Cloudflare made Quark abort the
+    handshake (TLSV1_ALERT_INTERNAL_ERROR -> ConnectError in the UI)."""
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "cinebridge" / "quark.py"
+    text = src.read_text(encoding="utf-8")
+    assert "_TLS_CTX" not in text, "quark.py must not reuse the X25519-only TLS context"
+    assert "verify=True" in text
+
+
 def test_quark_expired_session_raises_auth_error():
     def handler(req: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"code": 401, "message": "未登录"})
@@ -297,6 +308,50 @@ def test_api_quark_cookie_rejects_garbage(tmp_path):
     client = TestClient(create_app(tmp_path, worker=False))
     r = client.post("/api/quark/cookie", json={"cookie": "no-equals-sign-here"})
     assert r.status_code == 400 or r.status_code == 422
+
+
+def test_api_quark_cookie_network_error_is_not_500(tmp_path, monkeypatch):
+    """A transport failure must surface as a readable 400, never a bare 500."""
+    import httpx as _httpx
+
+    from cinebridge import app as app_mod
+
+    class _Boom:
+        def __init__(self, cfg):
+            pass
+
+        def user_info(self):
+            raise _httpx.ConnectTimeout("timed out")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_mod, "QuarkDirect", _Boom)
+    client = TestClient(app_mod.create_app(tmp_path, worker=False), raise_server_exceptions=False)
+    r = client.post("/api/quark/cookie", json={"cookie": "__puus=abc; __pus=def"})
+    assert r.status_code == 400
+    assert "超时" in r.text
+
+
+def test_api_quark_cookie_auth_error_mentions_cookie(tmp_path, monkeypatch):
+    from cinebridge import app as app_mod
+    from cinebridge.quark import QuarkAuthError
+
+    class _Denied:
+        def __init__(self, cfg):
+            pass
+
+        def user_info(self):
+            raise QuarkAuthError("expired")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_mod, "QuarkDirect", _Denied)
+    client = TestClient(app_mod.create_app(tmp_path, worker=False), raise_server_exceptions=False)
+    r = client.post("/api/quark/cookie", json={"cookie": "__puus=abc; __pus=def"})
+    assert r.status_code == 400
+    assert "Cookie" in r.text
 
 
 def test_api_quark_unbind(tmp_path, monkeypatch):

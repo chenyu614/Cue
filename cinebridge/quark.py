@@ -17,7 +17,7 @@ import urllib.parse
 
 import httpx
 
-from .connectors import _TLS_CTX, _classify_resolved_ip, _discover_system_http_proxy
+from .connectors import _classify_resolved_ip, _discover_system_http_proxy
 from .core import normalize_cloud_path
 
 BASE_URL = "https://drive-pc.quark.cn"
@@ -48,8 +48,10 @@ def _http_client(cookie: str = "") -> httpx.Client:
     proxy_url = ""
     if _classify_resolved_ip("drive-pc.quark.cn") == "fake_ip":
         proxy_url = _discover_system_http_proxy(allow_port_probe=True)
+    # Use the stock TLS context: the X25519-only curve used for Cloudflare edges makes
+    # Quark's servers abort the handshake (TLSV1_ALERT_INTERNAL_ERROR).
     return httpx.Client(
-        verify=_TLS_CTX,
+        verify=True,
         timeout=httpx.Timeout(15.0, connect=5.0),
         follow_redirects=True,
         trust_env=False,

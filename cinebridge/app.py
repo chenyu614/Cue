@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
@@ -1581,11 +1582,22 @@ def create_app(
         """Fallback binding: paste the browser Cookie header when QR login is unavailable."""
         _guard_demo()
         cookie = _sanitize_cookie(body.cookie)
-        probe = QuarkDirect({"cookie": cookie, "root": body.root})
         try:
-            info = probe.user_info()
-        finally:
-            probe.close()
+            probe = QuarkDirect({"cookie": cookie, "root": body.root})
+            try:
+                info = probe.user_info()
+            finally:
+                probe.close()
+        except QuarkAuthError:
+            raise ValueError("夸克 Cookie 无效或已过期，请重新登录 pan.quark.cn 后复制最新 Cookie") from None
+        except httpx.TimeoutException:
+            raise ValueError(
+                "连接夸克超时：这台设备访问 pan.quark.cn 失败，请配置代理（如 http://10.0.0.2:7890）后重试"
+            ) from None
+        except httpx.HTTPError as exc:
+            raise ValueError(f"连通夸克失败（{type(exc).__name__}），请检查网络或代理设置") from None
+        except Exception:
+            raise ValueError("读取夸克账号失败，请确认 Cookie 完整并重试") from None
         existing = [c for c in store.connections() if c["kind"] == "quark"]
         cid = existing[0]["id"] if existing else "quark-direct"
         conn = store.save_connection(
