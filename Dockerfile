@@ -1,8 +1,11 @@
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 CINEBRIDGE_DATA=/data
 WORKDIR /app
+# Set to 1 to bake in Telegram search-bot support (telethon + proxy helpers).
+ARG INSTALL_TELEGRAM=0
 COPY requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.lock
+RUN if [ "$INSTALL_TELEGRAM" = "1" ]; then pip install --no-cache-dir "telethon>=1.36,<2" "python-socks>=2.4,<4"; fi
 COPY pyproject.toml ./
 COPY cinebridge ./cinebridge
 RUN chmod -R a+rX /app/cinebridge && pip install --no-cache-dir --no-deps . && useradd --uid 10001 --create-home cinebridge && mkdir /data && chown cinebridge:cinebridge /data

@@ -3069,6 +3069,22 @@
     return (rootInput && rootInput.value.trim()) || "/Cue影音";
   }
 
+  // Show only the inputs that make sense for the selected source kind.
+  function toggleSourceFields(kind) {
+    const isTg = kind === "telegram";
+    const chatEl = $("#src-chat");
+    const cmdEl = $("#src-command");
+    const urlEl = $("#src-url");
+    const tokenEl = $("#src-token");
+    if (chatEl) chatEl.hidden = !isTg;
+    if (cmdEl) cmdEl.hidden = !isTg;
+    if (urlEl) {
+      urlEl.hidden = isTg;
+      urlEl.required = !isTg;
+    }
+    if (tokenEl) tokenEl.hidden = isTg;
+  }
+
   async function bindQuarkByCookie(scope) {
     const hint =
       "在浏览器打开 pan.quark.cn 并登录，F12 → 网络 → 任意请求 → 复制请求头里的 Cookie 整行，粘贴到这里。";
@@ -3323,6 +3339,12 @@
       srcName: $("#src-name", dialogContent)?.value,
       srcUrl: $("#src-url", dialogContent)?.value,
       srcToken: $("#src-token", dialogContent)?.value,
+      srcChat: $("#src-chat", dialogContent)?.value,
+      srcCommand: $("#src-command", dialogContent)?.value,
+      tgApiId: $("#tg-api-id", dialogContent)?.value,
+      tgApiHash: $("#tg-api-hash", dialogContent)?.value,
+      tgPhone: $("#tg-phone", dialogContent)?.value,
+      tgProxy: $("#tg-proxy", dialogContent)?.value,
       impTitle: $("#imp-title", dialogContent)?.value,
       impMagnet: $("#imp-magnet", dialogContent)?.value,
       cd2Url: $("#cd2-url", dialogContent)?.value,
@@ -3344,6 +3366,12 @@
       ["#src-name", snap.srcName],
       ["#src-url", snap.srcUrl],
       ["#src-token", snap.srcToken],
+      ["#src-chat", snap.srcChat],
+      ["#src-command", snap.srcCommand],
+      ["#tg-api-id", snap.tgApiId],
+      ["#tg-api-hash", snap.tgApiHash],
+      ["#tg-phone", snap.tgPhone],
+      ["#tg-proxy", snap.tgProxy],
       ["#imp-title", snap.impTitle],
       ["#imp-magnet", snap.impMagnet],
       ["#cd2-url", snap.cd2Url],
@@ -3720,16 +3748,37 @@ volumes:
                   <option value="gateway">云端搜索网关（推荐）</option>
                   <option value="alist">AList / OpenList</option>
                   <option value="json">JSON 订阅清单</option>
+                  <option value="quark_share">夸克分享搜索源（Pansou 等）</option>
+                  <option value="telegram">Telegram 搜索群 / 搜索 bot</option>
                 </select>
                 <input id="src-name" class="input" type="text" placeholder="名称，例如 我的片源" />
-                <input id="src-url" class="input" type="url" placeholder="https://..." required />
+                <input id="src-url" class="input" type="url" placeholder="https://...（Telegram 类型可留空）" />
                 <input id="src-token" class="input" type="password" placeholder="访问令牌（可选）" />
+                <input id="src-chat" class="input" type="text" placeholder="Telegram 群组/bot：@用户名 或 t.me 链接" hidden />
+                <input id="src-command" class="input" type="text" placeholder="搜索命令模板，默认 /s {q}" hidden />
                 <div class="btn-row">
                   <button type="submit" class="primary btn-sm">保存片源</button>
                   <label class="ghost btn-sm" for="import-client-json">导入 client.json</label>
                   <input id="import-client-json" type="file" accept=".json,application/json" hidden />
                 </div>
               </form>
+              <div class="sub-block">
+                <h4>Telegram 登录（搜索群片源需要）</h4>
+                <p class="help">到 my.telegram.org 申请 api_id / api_hash 后填写，验证码会发到你的 Telegram 客户端。</p>
+                <div class="stack">
+                  <input id="tg-api-id" class="input" type="text" placeholder="api_id（数字）" />
+                  <input id="tg-api-hash" class="input" type="password" placeholder="api_hash" />
+                  <input id="tg-phone" class="input" type="tel" placeholder="手机号，例如 +8613800138000" />
+                  <input id="tg-proxy" class="input" type="text" placeholder="代理 http://10.0.0.2:7890（可选）" />
+                  <div class="btn-row">
+                    <button type="button" class="secondary btn-sm" data-action="tg-send-code">发送验证码</button>
+                  </div>
+                  <input id="tg-code" class="input" type="text" placeholder="收到的验证码" />
+                  <div class="btn-row">
+                    <button type="button" class="primary btn-sm" data-action="tg-verify">完成登录</button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="sub-block">
@@ -4238,6 +4287,54 @@ volumes:
         await startQrLogin(btn.dataset.scope || "settings", state.qrApp);
       } else if (action === "quark-cookie-start") {
         await bindQuarkByCookie(btn.dataset.scope || "settings");
+      } else if (action === "tg-send-code") {
+        btn.disabled = true;
+        try {
+          const body = {
+            api_id: ($("#tg-api-id")?.value || "").trim(),
+            api_hash: ($("#tg-api-hash")?.value || "").trim(),
+            phone: ($("#tg-phone")?.value || "").trim(),
+            proxy: ($("#tg-proxy")?.value || "").trim(),
+          };
+          if (!body.api_id || !body.api_hash || !body.phone) {
+            showToast("请填写 api_id、api_hash 和手机号");
+            return;
+          }
+          const res = await api("/api/telegram/login/code", { method: "POST", body });
+          showToast(`验证码已发送到 ${res.phone}，请打开 Telegram 查看`);
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "发送验证码失败"));
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "tg-verify") {
+        btn.disabled = true;
+        try {
+          const code = ($("#tg-code")?.value || "").trim();
+          if (!code) {
+            showToast("请输入收到的验证码");
+            return;
+          }
+          let res = await api("/api/telegram/login/verify", { method: "POST", body: { code } });
+          if (res.state === "password_required") {
+            const pwd = window.prompt("该账号开启了两步验证，请输入密码");
+            if (!pwd) return;
+            res = await api("/api/telegram/login/verify", {
+              method: "POST",
+              body: { code, password: pwd },
+            });
+          }
+          if (res.state === "login_ok") {
+            showToast("Telegram 登录成功，现在可以添加搜索群片源了");
+            await loadState({ silent: true });
+            refreshLiveSurfaces();
+            if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ openAdvanced: true });
+          }
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "Telegram 登录失败"));
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "bind-115") {
         state.setupMode = "115";
         renderSetupView({ animate: false });
@@ -4863,9 +4960,26 @@ volumes:
       const url = $("#src-url").value.trim();
       const token = $("#src-token").value.trim();
       const name = $("#src-name").value.trim() || "默认片源";
-      const config = { url };
+      const config = {};
+      if (url) config.url = url;
       if (token) config.token = token;
       if (kind === "alist") config.root = "/";
+      if (kind === "telegram") {
+        const chat = ($("#src-chat")?.value || "").trim();
+        if (!chat) {
+          showToast("请填写 Telegram 群组或 bot 的 @用户名 / 链接");
+          return;
+        }
+        config.chat = chat;
+        const cmd = ($("#src-command")?.value || "").trim();
+        if (cmd) config.command = cmd;
+        const proxy = ($("#tg-proxy")?.value || "").trim();
+        if (proxy) config.proxy = proxy;
+      }
+      if (kind !== "telegram" && !url) {
+        showToast("请填写片源地址");
+        return;
+      }
       if (submitBtn) submitBtn.disabled = true;
       try {
         await api("/api/connections", { method: "POST", body: { name, kind, config, enabled: true } });
@@ -4929,6 +5043,10 @@ volumes:
   });
 
   document.addEventListener("change", async (e) => {
+    if (e.target.id === "src-kind") {
+      toggleSourceFields(e.target.value);
+      return;
+    }
     if (e.target.id === "qr-channel-select") {
       const nextChannel = e.target.value || "alipaymini";
       await startQrLogin(state.qrScope || "settings", nextChannel);

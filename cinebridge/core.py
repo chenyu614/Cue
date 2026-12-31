@@ -568,6 +568,22 @@ class Store:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (key, str(value)))
 
+    def set_secret_setting(self, key, value):
+        """Store a credential encrypted with the local master key."""
+        token = self.cipher.encrypt(str(value).encode()).decode()
+        self.set_setting(key, "fernet:" + token)
+
+    def get_secret_setting(self, key, default=""):
+        raw = self.get_setting(key, "")
+        if not raw:
+            return default
+        if not raw.startswith("fernet:"):
+            return raw
+        try:
+            return self.cipher.decrypt(raw[7:].encode()).decode()
+        except (InvalidToken, ValueError, TypeError):
+            return default
+
     def all_settings(self):
         with self.db() as db:
             return {r[0]: r[1] for r in db.execute("SELECT key,value FROM settings")}
@@ -644,7 +660,9 @@ class Store:
 
         cid = obj.get("id") or uuid.uuid4().hex
         kind = obj["kind"]
-        if kind not in ("alist", "json", "cd2", "gateway", "p115", "quark", "quark_share"):
+        if kind not in (
+            "alist", "json", "cd2", "gateway", "p115", "quark", "quark_share", "telegram",
+        ):
             raise ValueError("未知连接类型")
         with self.write_db() as db:
             config = dict(obj.get("config", {}))
@@ -673,6 +691,9 @@ class Store:
                 url = urlsplit(config.get("url", ""))
                 if url.scheme not in ("http", "https") or not url.hostname or url.query:
                     raise ValueError("夸克分享搜索源地址须为 http(s)，且不能包含查询参数")
+            elif kind == "telegram":
+                if not all(config.get(f) for f in ("api_id", "api_hash", "session", "chat")):
+                    raise ValueError("Telegram 搜索源需要先登录，并填写搜索群组或 bot")
             else:
                 url = urlsplit(config.get("url", ""))
                 if (
@@ -718,6 +739,9 @@ class Store:
             out["has_token"] = bool(out["config"].pop("token", None))
             out["has_cookie"] = bool(out["config"].pop("cookie", None))
             out["has_login"] = bool(out["config"].pop("username", None))
+            # Never expose credentials on the public view (diagnostics / settings list).
+            out["has_session"] = bool(out["config"].pop("session", None))
+            out["config"].pop("api_hash", None)
             out["config"].pop("password", None)
         return out
 

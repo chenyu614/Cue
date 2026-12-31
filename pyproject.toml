@@ -11,6 +11,8 @@ dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "httpx>=0.28,<1", "beau
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1", "grpcio-tools>=1.70,<2", "httpx2>=2"]
+# Telegram search-bot support (MTProto). Only needed if you use a Telegram search group.
+telegram = ["telethon>=1.36,<2", "python-socks>=2.4,<4"]
 
 [project.scripts]
 cinebridge = "cinebridge.cli:main"

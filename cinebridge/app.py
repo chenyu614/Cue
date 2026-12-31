@@ -1,4 +1,6 @@
+import asyncio
 import base64
+import contextlib
 import hmac
 import os
 import posixpath
@@ -400,7 +402,7 @@ class Model(BaseModel):
 class Connection(Model):
     id: str | None = None
     name: str = Field(min_length=1, max_length=100)
-    kind: Literal["alist", "json", "cd2", "gateway", "p115", "quark", "quark_share"]
+    kind: Literal["alist", "json", "cd2", "gateway", "p115", "quark", "quark_share", "telegram"]
     config: dict[str, str]
     enabled: bool = True
 
@@ -435,6 +437,18 @@ class P115FolderBody(Model):
 class QuarkCookieBody(Model):
     cookie: str = Field(min_length=10, max_length=8000)
     root: str = "/Cue影音"
+
+
+class TelegramCodeBody(Model):
+    api_id: str = Field(min_length=1, max_length=20)
+    api_hash: str = Field(min_length=10, max_length=100)
+    phone: str = Field(min_length=5, max_length=32)
+    proxy: str = Field(default="", max_length=200)
+
+
+class TelegramVerifyBody(Model):
+    code: str = Field(min_length=3, max_length=20)
+    password: str = Field(default="", max_length=200)
 
 
 _COOKIE_SAFE = re.compile(r"[A-Za-z0-9_\-=;,.%/*+:@| ]+")
@@ -930,6 +944,18 @@ def create_app(
         elif body.kind == "quark_share":
             if set(cfg) - {"url", "token"}:
                 raise ValueError("夸克分享搜索源仅支持服务地址和可选令牌")
+        elif body.kind == "telegram":
+            if set(cfg) - {"api_id", "api_hash", "session", "chat", "bot", "command", "proxy", "timeout"}:
+                raise ValueError("Telegram 搜索源包含不支持的配置字段")
+            if not str(cfg.get("chat") or "").strip():
+                raise ValueError("请填写搜索群组或搜索 bot 的 @用户名 / 链接")
+            # Credentials come from the encrypted login, never from the client payload.
+            cfg.pop("session", None)
+            cfg["api_id"] = store.get_secret_setting("tg_api_id", "")
+            cfg["api_hash"] = store.get_secret_setting("tg_api_hash", "")
+            cfg["session"] = store.get_secret_setting("tg_session", "")
+            if not (cfg["api_id"] and cfg["api_hash"] and cfg["session"]):
+                raise ValueError("请先用手机号登录 Telegram，再添加搜索源")
         else:
             if set(cfg) - {"url", "token", "root", "strip_prefix", "username", "password"}:
                 raise ValueError("不支持的连接配置字段")
@@ -1578,6 +1604,94 @@ def create_app(
         )
         _activate_drive_connection(cid)
         return {"ok": True, "account": info["account"], "connection": conn}
+
+    # --- Telegram search-bot login (MTProto, two steps: code then optional 2FA) ---
+    tg_login: dict = {"client": None, "phone": "", "hash": "", "api_id": "", "api_hash": "", "stage": ""}
+
+    def _tg_run(coro):
+        """Run a coroutine from sync FastAPI handlers without nesting event loops."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coro).result()
+
+    @app.post("/api/telegram/login/code")
+    def api_tg_login_code(body: TelegramCodeBody):
+        from .telegram_search import resolve_proxy, send_login_code
+
+        _guard_demo()
+        phone = "".join(ch for ch in body.phone if ch.isdigit() or ch == "+")
+        if not phone.startswith("+"):
+            phone = "+86" + phone.lstrip("0")
+        proxy = resolve_proxy({"proxy": body.proxy})
+        try:
+            client, code_hash = _tg_run(
+                send_login_code(int(body.api_id), body.api_hash, phone, proxy)
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if "Too many" in msg or "FLOOD" in msg.upper():
+                raise ValueError("请求过于频繁，请稍后再试（Telegram 限流）") from None
+            if "api_id" in msg.lower() or "api_hash" in msg.lower():
+                raise ValueError("api_id / api_hash 不正确，请到 my.telegram.org 重新获取") from None
+            raise ValueError("发送验证码失败，请检查手机号与网络代理") from None
+        tg_login.update(
+            client=client, phone=phone, hash=code_hash,
+            api_id=body.api_id, api_hash=body.api_hash, stage="code",
+        )
+        return {"state": "code_sent", "phone": phone}
+
+    @app.post("/api/telegram/login/verify")
+    def api_tg_login_verify(body: TelegramVerifyBody):
+        from .telegram_search import complete_login, complete_login_password
+
+        _guard_demo()
+        client = tg_login.get("client")
+        if not client or tg_login.get("stage") != "code":
+            raise ValueError("请先获取验证码")
+        try:
+            try:
+                session_str = _tg_run(
+                    complete_login(client, tg_login["phone"], body.code, tg_login["hash"])
+                )
+            except Exception as exc:
+                if type(exc).__name__ == "SessionPasswordNeededError":
+                    if not body.password:
+                        tg_login["stage"] = "password"
+                        return {"state": "password_required"}
+                    session_str = _tg_run(complete_login_password(client, body.password))
+                else:
+                    raise
+        except Exception as exc:
+            msg = str(exc)
+            if "code" in msg.lower() and ("invalid" in msg.lower() or "expired" in msg.lower()):
+                raise ValueError("验证码错误或已过期，请重新获取") from None
+            if "password" in msg.lower():
+                raise ValueError("两步验证密码不正确") from None
+            raise ValueError("Telegram 登录失败，请重试") from None
+        finally:
+            with contextlib.suppress(Exception):
+                _tg_run(client.disconnect())
+        tg_login.update(client=None, stage="done")
+        store.set_secret_setting("tg_api_id", tg_login["api_id"])
+        store.set_secret_setting("tg_api_hash", tg_login["api_hash"])
+        store.set_secret_setting("tg_session", session_str)
+        return {"state": "login_ok", "session_saved": True}
+
+    @app.get("/api/telegram/status")
+    def api_tg_status():
+        _guard_demo()
+        session_str = store.get_secret_setting("tg_session", "")
+        conns = [c for c in store.connections() if c["kind"] == "telegram"]
+        return {
+            "logged_in": bool(session_str),
+            "has_source": bool(conns),
+            "chat": conns[0]["config"].get("chat", "") if conns else "",
+        }
 
     @app.post("/api/115/qr/start")
     def api_115_qr_start(body: QrStartBody | None = None):

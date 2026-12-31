@@ -27,6 +27,8 @@ from .quark import QuarkAuthError, QuarkDirect
 DRIVE_KINDS = ("quark", "p115", "cd2")
 # Kinds that cannot swallow a magnet link; they need a share URL instead.
 SHARE_DRIVE_KINDS = ("quark",)
+# Sources that can hand back a Quark share URL for a title.
+SHARE_SOURCE_KINDS = ("quark_share", "telegram")
 DEFAULT_PUBLIC_GATEWAY = "https://cue-api.nyork.cn"
 BUILTIN_SOURCE_ID = "builtin-gateway"
 
@@ -46,6 +48,13 @@ def _prepare_failure_message(connection) -> str:
     if kind == "p115":
         return "准备 115 目录失败，请检查扫码登录态与目录权限"
     return "准备目录失败；请检查 CD2 连接和目录权限"
+
+
+def _close_source(source) -> None:
+    """Release a source's HTTP client when it has one (Telegram sources do not)."""
+    http = getattr(source, "http", None)
+    if http is not None and hasattr(http, "close"):
+        http.close()
 
 
 class Engine:
@@ -91,12 +100,14 @@ class Engine:
 
     def source(self, connection):
         from .quark import QuarkShareSource
+        from .telegram_search import TelegramSearch
 
         mapping = {
             "alist": AlistSource,
             "json": JsonSource,
             "gateway": GatewaySource,
             "quark_share": QuarkShareSource,
+            "telegram": TelegramSearch,
         }
         cls = mapping.get(connection["kind"])
         if cls is None:
@@ -171,7 +182,7 @@ class Engine:
                 )
                 errors.append({"source": c["name"], "message": msg})
             finally:
-                source.http.close()
+                _close_source(source)
 
         if not errors:
             with self.lock:
@@ -203,7 +214,7 @@ class Engine:
         try:
             raw_magnet = source.resolve(item)
         finally:
-            source.http.close()
+            _close_source(source)
         magnet, h = normalize_magnet(raw_magnet)
         self.store.update_resource_magnet(rid, magnet)
         with self.lock:
@@ -263,13 +274,13 @@ class Engine:
                 return value
         source_id = item.get("source_id") or ""
         c = self.store.connection(source_id, private=True)
-        if not c or not c["enabled"] or c["kind"] != "quark_share":
+        if not c or not c["enabled"] or c["kind"] not in SHARE_SOURCE_KINDS:
             return ""
         source = self.source(c)
         try:
             hits = source.search(item.get("title") or "")
         finally:
-            source.http.close()
+            _close_source(source)
         title_key = re.sub(r"[^\w]", "", str(item.get("title") or "").casefold())
         for hit in hits:
             ht = re.sub(r"[^\w]", "", str(hit.get("title") or "").casefold())
@@ -608,7 +619,7 @@ class Engine:
                     self.store.save_subscription(dict(cur_sub, **updates))
             raise ValueError(message) from None
         finally:
-            source.http.close()
+            _close_source(source)
             with self.lock:
                 self._syncing_sids.discard(sid)
         if manual:
@@ -672,7 +683,7 @@ class Engine:
                     if cur_sub:
                         self.store.save_subscription(dict(cur_sub, last_attempt=prev_attempt, message=msg))
             finally:
-                source.http.close()
+                _close_source(source)
                 with self.lock:
                     self._syncing_sids.discard(sid)
                 ready_evt.set()
