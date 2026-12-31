@@ -365,6 +365,30 @@ def _human_size(n: int) -> str:
     return f"{n:.1f}PB"
 
 
+def _extract_share_entries(obj) -> list[dict]:
+    """Pull share entries out of the several result shapes aggregators return.
+
+    Handles Pansou's ``data.merged_by_type.quark``, a flat ``data.results``/``list``,
+    and a bare top-level ``results``/``items`` array.
+    """
+    if not isinstance(obj, dict):
+        return []
+    data = obj.get("data") if isinstance(obj.get("data"), (dict, list)) else None
+    if isinstance(data, dict):
+        merged = data.get("merged_by_type")
+        if isinstance(merged, dict) and isinstance(merged.get("quark"), list):
+            return [e for e in merged["quark"] if isinstance(e, dict)]
+        for key in ("results", "list", "items", "records"):
+            if isinstance(data.get(key), list):
+                return [e for e in data[key] if isinstance(e, dict)]
+    if isinstance(data, list):
+        return [e for e in data if isinstance(e, dict)]
+    for key in ("results", "items", "list"):
+        if isinstance(obj.get(key), list):
+            return [e for e in obj[key] if isinstance(e, dict)]
+    return []
+
+
 class QuarkShareSource:
     """Search source that returns Quark share links (转存 targets) for a title."""
 
@@ -380,16 +404,25 @@ class QuarkShareSource:
         self.http = http or _http_client()
 
     def search(self, query: str) -> list[dict]:
-        body = {"kw": query, "res": "quark", "cloud_types": ["quark"]}
         headers = {
             "User-Agent": BROWSER_UA,
-            "Content-Type": "application/json",
-            "Referer": "https://pan.quark.cn/",
+            "Accept": "application/json",
         }
         if self.config.get("token"):
             headers["Authorization"] = "Bearer " + str(self.config["token"])
         try:
-            r = self.http.post(self.url, json=body, headers=headers)
+            if self.config.get("method", "get").lower() == "post":
+                r = self.http.post(
+                    self.url,
+                    json={"kw": query, "res": "quark", "cloud_types": ["quark"]},
+                    headers=dict(headers, **{"Content-Type": "application/json"}),
+                )
+            else:
+                r = self.http.get(
+                    self.url,
+                    params={"kw": query, "res": "quark", "cloud_types": "quark"},
+                    headers=headers,
+                )
             r.raise_for_status()
             obj = r.json()
         except httpx.HTTPStatusError as exc:
@@ -402,20 +435,23 @@ class QuarkShareSource:
                 raise ValueError(
                     "夸克分享搜索源路径不对，应填写形如 https://你的实例/api/search 的完整地址"
                 ) from None
+            if code in (502, 503, 504):
+                raise ValueError(
+                    "夸克分享搜索源上游超时（网关 5xx），说明它自己连不上聚合搜索源，"
+                    "请先到那个服务确认能搜出结果，再回 Cue 使用"
+                ) from None
             raise ValueError(f"夸克分享搜索源返回 {code}，请检查地址或访问令牌") from None
         except httpx.HTTPError:
             raise ValueError("夸克分享搜索源无法访问，请检查服务地址与网络") from None
         except json.JSONDecodeError:
             raise ValueError("夸克分享搜索源返回了非 JSON 响应") from None
-        data = obj.get("data") if isinstance(obj, dict) else None
-        merged = (data or {}).get("merged_by_type") if isinstance(data, dict) else None
-        entries = (merged or {}).get("quark") or []
+        entries = _extract_share_entries(obj)
         out = []
         for e in entries[:50]:
-            url = str(e.get("url") or "")
+            url = str(e.get("url") or e.get("share_url") or e.get("link") or "")
             if not SHARE_RE.search(url):
                 continue
-            note = str(e.get("note") or query)
+            note = str(e.get("note") or e.get("title") or e.get("name") or query)
             out.append(
                 {
                     "title": note[:200],

@@ -195,6 +195,44 @@ def test_quark_share_source_maps_http_errors():
     with make(403) as http:
         with pytest.raises(ValueError, match="限流"):
             QuarkShareSource({"url": "https://p.example/api/search"}, http=http).search("x")
+    with make(504) as http:
+        with pytest.raises(ValueError, match="上游超时"):
+            QuarkShareSource({"url": "https://p.example/api/search"}, http=http).search("x")
+
+
+def test_quark_share_source_uses_get_with_kw_param():
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["method"] = req.method
+        seen["kw"] = req.url.params.get("kw")
+        # A flat shape (not Pansou's merged_by_type) must still parse.
+        body = {
+            "code": 0,
+            "data": {"results": [{"title": "流浪地球2", "share_url": SHARE_URL}]},
+        }
+        return httpx.Response(200, json=body)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        src = QuarkShareSource({"url": "http://10.0.0.10:8899/api/search"}, http=http)
+        hits = src.search("流浪地球")
+        assert seen["method"] == "GET"
+        assert seen["kw"] == "流浪地球"
+        assert hits[0]["share_url"] == SHARE_URL
+        assert hits[0]["title"] == "流浪地球2"
+
+
+def test_quark_share_source_post_mode():
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["method"] = req.method
+        return httpx.Response(200, json={"data": {"merged_by_type": {"quark": []}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        src = QuarkShareSource({"url": "https://p.example/api/search", "method": "post"}, http=http)
+        assert src.search("x") == []
+        assert seen["method"] == "POST"
 
 
 def test_drive_kinds_prefers_quark():
