@@ -22,6 +22,7 @@
 - **开箱即搜，免 PT 邀请码免配索引器**：打开即见 120Hz 弹簧物理 3D 弧形海报流舞台与搜索栏，自动解析 `4K UHD`、`REMUX 无损原盘`、`杜比视界 (Dolby Vision)`、`杜比全景声 (Atmos)`、`HDR10+`、`中文字幕` 结构化标签与体积；高阶玩家也可随时接入私有 AList / OpenList / JSON 源。
 - **豆瓣「想看」无感自动追更**：填入豆瓣主页链接（首次仅建立历史基线，不误下旧片），之后手机刷豆瓣点一下「想看」，后台自动挑选最优 4K 版本入库。
 - **115 网盘原生扫码离线秒存**：手机 115 App 扫码直连自动创建离线下载任务，配合飞牛影视、极影视、绿联影视中心、VidHub、Infuse、Emby、Jellyfin、Plex 自动刮削中文海报墙、演职员表与字幕。
+- **夸克网盘分享转存入库（实验性）**：粘贴浏览器 Cookie 绑定夸克，自动把找到的影片转存进夸克目录；夸克同时绑定时优先于 115。注意：夸克没有开放磁力离线接口，只能用「分享链接转存」，需再配一个夸克分享搜索源（如自建 [Pansou](https://github.com/fish2018/pansou)，地址形如 `https://你的实例/api/search`）。
 - **无 NAS / 无网盘同样可用**：一键切换为「纯复制磁力」模式，直接输出去重后的高清磁力链接交由本地 qBittorrent、Transmission、Aria2 或迅雷下载。
 
 ---
@@ -33,7 +34,7 @@ Cue 负责「自动发现新片 + 优选 4K 片源 + 推入存储目录」，与
 - **成品 NAS 系统**：飞牛 NAS（fnOS）、极空间（ZSpace ZOS，如 Z4Pro / Z423 / Z2Ultra 等支持 Docker 机型）、绿联 NAS（UGREEN NASync / UGOS Pro，如 DXP4800 系列）、群晖（Synology DSM）、威联通（QNAP QTS）、铁威马（TerraMaster TOS）。
 - **自组 NAS、软路由与电脑**：macOS（Apple Silicon / Intel）、Windows 10 / 11、Linux（Ubuntu / Debian）、Unraid、TrueNAS Scale、CasaOS、1Panel、Proxmox VE（PVE）、iStoreOS / OpenWrt 软路由、N100 迷你主机、Mac mini。
 - **海报墙刮削与播放软件**：飞牛影视（FnMovie）、极空间极影视、绿联影视中心、VidHub（Android TV 安卓电视 / Apple TV / iOS / macOS）、Infuse（Apple TV / iPhone / iPad / Mac）、Emby、Jellyfin、Plex、Kodi、网易爆米花（Filmly）。
-- **存储与下载方式**：115 网盘 / 115 生活（扫码直连离线下载）、CloudDrive2（CD2）挂载目录、本地硬盘直下（qBittorrent / Aria2 / Transmission / 迅雷）。
+- **存储与下载方式**：115 网盘 / 115 生活（扫码直连离线下载）、夸克网盘（Cookie 绑定 + 分享链接转存）、CloudDrive2（CD2）挂载目录、本地硬盘直下（qBittorrent / Aria2 / Transmission / 迅雷）。
 
 ```mermaid
 flowchart LR

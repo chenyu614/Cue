@@ -277,6 +277,28 @@ def magnet_hash(value):
     return h
 
 
+QUARK_SHARE_RE = re.compile(r"^https?://pan\.quark\.cn/s/([A-Za-z0-9]+)")
+
+
+def normalize_task_ref(value: str) -> tuple[str, str]:
+    """Canonicalise a task payload.
+
+    Drives that cannot take magnets (Quark) queue a share URL instead. Such tasks get a
+    deterministic pseudo-hash so the folder suffix and de-duplication keep working.
+    """
+    raw = (value or "").strip()
+    if raw[:8].lower() == "magnet:?":
+        return normalize_magnet(raw)
+    m = QUARK_SHARE_RE.match(raw)
+    if m:
+        share_id = m.group(1)
+        canonical = f"https://pan.quark.cn/s/{share_id}"
+        if len(raw) > len(canonical) and (raw[len(canonical)] in ("?", "#")):
+            canonical = raw  # keep an explicit ?pwd= passcode
+        return canonical, hashlib.sha1(("quark:" + share_id).encode()).hexdigest()
+    raise ValueError("需要有效的 BitTorrent v1 磁力链接或夸克分享链接")
+
+
 def torrent_magnet(data):
     if len(data) > 8 * 1024 * 1024:
         raise ValueError("种子文件超过 8 MiB")
@@ -622,7 +644,7 @@ class Store:
 
         cid = obj.get("id") or uuid.uuid4().hex
         kind = obj["kind"]
-        if kind not in ("alist", "json", "cd2", "gateway", "p115"):
+        if kind not in ("alist", "json", "cd2", "gateway", "p115", "quark", "quark_share"):
             raise ValueError("未知连接类型")
         with self.write_db() as db:
             config = dict(obj.get("config", {}))
@@ -630,7 +652,7 @@ class Store:
                 old_row = db.execute("SELECT * FROM connections WHERE id=?", (cid,)).fetchone()
                 old = self._decode_connection(old_row, private=True) if old_row else None
                 if old and not old.get("broken") and old["kind"] == kind:
-                    if kind == "p115":
+                    if kind in ("p115", "quark", "quark_share"):
                         for field in ("cookie", "account", "uid"):
                             if not config.get(field):
                                 config[field] = old["config"].get(field, "")
@@ -642,6 +664,15 @@ class Store:
                 if not config.get("cookie"):
                     raise ValueError("请先用 115 App 扫码登录")
                 config["root"] = normalize_cloud_path(config.get("root"), default="/Cue影音")
+            elif kind == "quark":
+                if not config.get("cookie"):
+                    raise ValueError("请先用夸克 App 扫码登录")
+                config["root"] = normalize_cloud_path(config.get("root"), default="/Cue影音")
+            elif kind == "quark_share":
+                # Share-search endpoint only; the cookie is optional and used for richer results.
+                url = urlsplit(config.get("url", ""))
+                if url.scheme not in ("http", "https") or not url.hostname or url.query:
+                    raise ValueError("夸克分享搜索源地址须为 http(s)，且不能包含查询参数")
             else:
                 url = urlsplit(config.get("url", ""))
                 if (
@@ -715,7 +746,7 @@ class Store:
             db.execute("DELETE FROM connections WHERE id=?", (cid,))
 
     def enqueue(self, title, magnet, downloader_id, root):
-        canonical_magnet, h = normalize_magnet(magnet)
+        canonical_magnet, h = normalize_task_ref(magnet)
         if not isinstance(root, str) or not root.startswith("/") or ".." in root.split("/") or "\\" in root:
             raise ValueError("目标目录须为绝对云盘路径")
         norm_root = normalize_cloud_path(root, default="/")
@@ -766,10 +797,19 @@ class Store:
             )
 
     def unbind_p115(self):
+        return self.unbind_drive(kinds=("p115",), label="115")
+
+    def unbind_drive(self, kinds=("p115", "quark"), label="网盘"):
+        """Cancel in-flight tasks and drop drive connections of the given kinds."""
         now = time.time()
+        kinds = tuple(kinds)
+        placeholders = ",".join("?" * len(kinds))
         with self.write_db() as db:
             p115_ids = [
-                r[0] for r in db.execute("SELECT id FROM connections WHERE kind='p115'").fetchall()
+                r[0]
+                for r in db.execute(
+                    f"SELECT id FROM connections WHERE kind IN ({placeholders})", kinds
+                ).fetchall()
             ]
             for cid in p115_ids:
                 active_tids = [
@@ -785,13 +825,14 @@ class Store:
                         (tid,),
                     )
                 db.execute(
-                    "UPDATE tasks SET status='cancelled',message='已解绑 115 连接',updated=? "
+                    "UPDATE tasks SET status='cancelled',message=?,updated=? "
                     "WHERE downloader_id=? AND status NOT IN ('completed','cancelled')",
-                    (now, cid),
+                    (f"已解绑 {label} 连接", now, cid),
                 )
                 db.execute("DELETE FROM connections WHERE id=?", (cid,))
             fallback_row = db.execute(
-                "SELECT id FROM connections WHERE kind IN ('p115','cd2') AND enabled=1 ORDER BY rowid LIMIT 1"
+                "SELECT id FROM connections WHERE kind IN ('quark','p115','cd2') AND enabled=1 "
+                "ORDER BY rowid LIMIT 1"
             ).fetchone()
             fallback_drive_id = fallback_row[0] if fallback_row else ""
             for (raw_sub,) in db.execute("SELECT data FROM subscriptions ORDER BY rowid").fetchall():

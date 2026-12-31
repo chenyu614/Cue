@@ -21,16 +21,31 @@ from .connectors import (
 )
 from .core import is_safe_user_error, normalize_magnet
 from .p115 import P115AuthError, P115Direct
+from .quark import QuarkAuthError, QuarkDirect
 
-DRIVE_KINDS = ("p115", "cd2")
+# Quark first: it archives by share-转存, so prefer it when the user bound both drives.
+DRIVE_KINDS = ("quark", "p115", "cd2")
+# Kinds that cannot swallow a magnet link; they need a share URL instead.
+SHARE_DRIVE_KINDS = ("quark",)
 DEFAULT_PUBLIC_GATEWAY = "https://cue-api.nyork.cn"
 BUILTIN_SOURCE_ID = "builtin-gateway"
 
 
 def _default_downloader(connection):
+    if connection["kind"] == "quark":
+        return QuarkDirect(connection["config"])
     if connection["kind"] == "p115":
         return P115Direct(connection["config"])
     return CD2(connection["config"])
+
+
+def _prepare_failure_message(connection) -> str:
+    kind = (connection or {}).get("kind")
+    if kind == "quark":
+        return "准备夸克目录失败，请检查扫码登录态与目录权限"
+    if kind == "p115":
+        return "准备 115 目录失败，请检查扫码登录态与目录权限"
+    return "准备目录失败；请检查 CD2 连接和目录权限"
 
 
 class Engine:
@@ -75,9 +90,18 @@ class Engine:
         }
 
     def source(self, connection):
-        return {"alist": AlistSource, "json": JsonSource, "gateway": GatewaySource}[connection["kind"]](
-            connection["config"]
-        )
+        from .quark import QuarkShareSource
+
+        mapping = {
+            "alist": AlistSource,
+            "json": JsonSource,
+            "gateway": GatewaySource,
+            "quark_share": QuarkShareSource,
+        }
+        cls = mapping.get(connection["kind"])
+        if cls is None:
+            raise ValueError("未知的资源源类型")
+        return cls(connection["config"])
 
     def search(self, query):
         results = self.store.imported_resources(query)
@@ -194,14 +218,64 @@ class Engine:
         if not downloader_id:
             choices = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
             if choices:
-                # Prefer native p115 over cd2 if both exist
-                p115s = [c for c in choices if c["kind"] == "p115"]
-                downloader_id = (p115s[0] if p115s else choices[0])["id"]
+                downloader_id = self._preferred_drive(choices)["id"]
         item = self.store.resource(rid)
         c = self.store.connection(downloader_id, private=True)
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
-            raise ValueError("请选择有效资源和已启用的 115 连接")
-        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/Cue影音"))
+            raise ValueError("请选择有效资源和已启用的网盘连接")
+        payload = self.resolve_for_drive(rid, c)
+        return self.store.enqueue(
+            item["title"], payload, c["id"], c["config"].get("root", "/Cue影音")
+        )
+
+    @staticmethod
+    def _preferred_drive(choices):
+        """Pick the drive to use, honouring DRIVE_KINDS order (quark > p115 > cd2)."""
+        for kind in DRIVE_KINDS:
+            for c in choices:
+                if c["kind"] == kind:
+                    return c
+        return choices[0]
+
+    def resolve_for_drive(self, rid, connection) -> str:
+        """Return what ``connection`` expects: a share URL for Quark, else a magnet."""
+        if connection["kind"] in SHARE_DRIVE_KINDS:
+            share = self.resolve_share(rid)
+            if share:
+                return share
+            raise ValueError(
+                "夸克网盘只能转存分享链接，当前资源没有对应的夸克分享源；"
+                "请在设置中添加夸克分享搜索源，或改用 115 / CD2 下载"
+            )
+        magnet = self.resolve(rid)
+        if connection["kind"] in SHARE_DRIVE_KINDS:
+            raise ValueError("该网盘不支持磁力链接")
+        return magnet
+
+    def resolve_share(self, rid) -> str:
+        """Resolve a Quark share URL for a resource, preferring an exact share entry."""
+        item = self.store.resource(rid)
+        if not item:
+            raise ValueError("资源不存在，请重新搜索")
+        for key in ("share_url", "ref", "url"):
+            value = str(item.get(key) or "")
+            if "pan.quark.cn/s/" in value:
+                return value
+        source_id = item.get("source_id") or ""
+        c = self.store.connection(source_id, private=True)
+        if not c or not c["enabled"] or c["kind"] != "quark_share":
+            return ""
+        source = self.source(c)
+        try:
+            hits = source.search(item.get("title") or "")
+        finally:
+            source.http.close()
+        title_key = re.sub(r"[^\w]", "", str(item.get("title") or "").casefold())
+        for hit in hits:
+            ht = re.sub(r"[^\w]", "", str(hit.get("title") or "").casefold())
+            if title_key and (title_key in ht or ht in title_key):
+                return str(hit.get("share_url") or "")
+        return str(hits[0].get("share_url") or "") if hits else ""
 
     def tick(self):
         with self._tick_lock:
@@ -235,34 +309,37 @@ class Engine:
                 remote = self.downloader_factory(connection)
                 remote.prepare(task["folder"])
             except Exception as exc:
-                if isinstance(exc, P115AuthError):
+                if isinstance(exc, (P115AuthError, QuarkAuthError)):
                     self._report_auth_expired(str(exc))
                 if is_safe_user_error(exc):
                     msg = str(exc)
                 else:
-                    msg = (
-                        "准备 115 目录失败，请检查扫码登录态与目录权限"
-                        if connection and connection.get("kind") == "p115"
-                        else "准备目录失败；请检查 CD2 连接和目录权限"
-                    )
+                    msg = _prepare_failure_message(connection)
                 with self.lock:
                     self.store.update_task(task["id"], status="failed", message=msg)
             else:
                 try:
+                    is_share_drive = connection is not None and connection.get("kind") in SHARE_DRIVE_KINDS
                     remote.submit(task["magnet"], task["folder"])
                     with self.lock:
                         self.store.update_task(
-                            task["id"], status="submitted", message="已提交到离线队列，等待远端下载"
+                            task["id"],
+                            status="submitted",
+                            message=(
+                                "已发起夸克分享转存，等待落盘核查"
+                                if is_share_drive
+                                else "已提交到离线队列，等待远端下载"
+                            ),
                         )
                 except Exception as exc:
-                    if isinstance(exc, P115AuthError):
+                    if isinstance(exc, (P115AuthError, QuarkAuthError)):
                         self._report_auth_expired(str(exc))
                     if is_safe_user_error(exc):
                         with self.lock:
                             self.store.update_task(
                                 task["id"],
                                 status="failed",
-                                message=str(exc).strip() or "115 离线添加失败，请检查配额或登录状态",
+                                message=str(exc).strip() or "提交失败，请检查网盘配额或登录状态",
                             )
                     else:
                         with self.lock:

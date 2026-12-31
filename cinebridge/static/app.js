@@ -3016,6 +3016,81 @@
     }
   }
 
+  // Drive binding UI is shared by the setup wizard and the settings sheet.
+  const DRIVE_META = {
+    quark: { label: "夸克", saveHint: "影片保存到夸克的哪个目录", unbind: "unbind-drive", rebind: "quark-cookie-start" },
+    p115: { label: "115", saveHint: "影片保存到 115 的哪个目录（飞牛影视或 Infuse 直接挂该目录）", unbind: "unbind-115", rebind: "qr-start" },
+  };
+
+  function driveMeta(kind) {
+    return DRIVE_META[kind] || { label: "网盘", saveHint: "影片保存到哪个目录", unbind: "unbind-115", rebind: "qr-start" };
+  }
+
+  function renderConnectedDriveHtml(drive, rootVal, scope) {
+    const meta = driveMeta(drive.kind);
+    return `
+      <div class="connected-bar">
+        <div class="connected-title">
+          <span class="status-dot ok" aria-hidden="true"></span>
+          <span>已连接 ${esc(drive.config?.account || drive.name)}</span>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="text-link" data-action="qr-start" data-scope="${scope}">重新扫码</button>
+          <button type="button" class="text-link danger" data-action="${meta.unbind}">解绑${meta.label}</button>
+        </div>
+      </div>
+      <div class="stack">
+        <label class="field-label" for="${scope}-root-input">${esc(meta.saveHint)}</label>
+        <div class="input-row">
+          <input id="${scope}-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" />
+          <button type="button" class="ghost btn-sm" data-action="folder-browse" data-scope="${scope}">选择目录</button>
+        </div>
+      </div>
+      <div id="folder-slot">${state.folderBrowser?.scope === scope ? renderFolderBrowserHtml() : ""}</div>
+      <div id="qr-slot">${state.qrScope === scope ? renderQrBlockHtml() : ""}</div>
+    `;
+  }
+
+  function driveSetupPickerHtml(rootVal, scope) {
+    return `
+      <div class="step-desc">粘贴浏览器里登录 pan.quark.cn 后的 Cookie 即可绑定夸克网盘；绑定后找到的影片会自动转存进夸克目录。</div>
+      <div class="input-row">
+        <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="默认保存目录：/Cue影音" aria-label="夸克保存目录" />
+        <button type="button" class="primary" data-action="quark-cookie-start" data-scope="${scope}">粘贴 Cookie 绑定夸克</button>
+      </div>
+      <p class="help">两点说明：夸克没有开放磁力离线接口，影片只能通过「分享链接转存」入库，需要再加一个夸克分享搜索源；夸克也没有可用的扫码登录接口，所以用 Cookie 绑定。</p>
+      <p class="help">还可以改用 115：<button type="button" class="text-link" data-action="bind-115" data-scope="${scope}">扫码绑定 115</button></p>
+      <div id="qr-slot">${state.qrScope === scope ? renderQrBlockHtml() : ""}</div>
+    `;
+  }
+
+  function currentRootValue() {
+    const rootInput = $("#qr-root-input") || $("#settings-root-input") || $("#setup-root-input") || $("#setup-root-input");
+    return (rootInput && rootInput.value.trim()) || "/Cue影音";
+  }
+
+  async function bindQuarkByCookie(scope) {
+    const hint =
+      "在浏览器打开 pan.quark.cn 并登录，F12 → 网络 → 任意请求 → 复制请求头里的 Cookie 整行，粘贴到这里。";
+    const cookie = window.prompt(hint);
+    if (!cookie || !cookie.trim()) return;
+    try {
+      const res = await api("/api/quark/cookie", {
+        method: "POST",
+        body: { cookie: cookie.trim(), root: currentRootValue() },
+      });
+      state.settingsMode = state.data?.mode || "115";
+      await loadState({ silent: true });
+      refreshLiveSurfaces();
+      if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+      else if (state.view === "setup") renderSetupView({ animate: false });
+      showToast(`已绑定夸克（${res.account}）`);
+    } catch (err) {
+      showToast(err?.message || "夸克绑定失败，请检查 Cookie 是否完整");
+    }
+    return scope;
+  }
+
   function renderQrBlockHtml() {
     const q = state.qr;
     if (!q) return "";
@@ -3161,37 +3236,10 @@
 
     const driveBlock = is115
       ? drive
-        ? `
-          <div class="connected-bar">
-            <div class="connected-title">
-              <span class="status-dot ok" aria-hidden="true"></span>
-              <span>已连接 ${esc(drive.config?.account || drive.name)}</span>
-            </div>
-            <div class="row-actions">
-              <button type="button" class="text-link" data-action="qr-start" data-scope="setup">重新扫码</button>
-              ${drive.kind === "p115" ? `<button type="button" class="text-link danger" data-action="unbind-115">解绑 115</button>` : ""}
-            </div>
-          </div>
-          <div class="stack">
-            <label class="field-label" for="setup-root-input">影片保存到 115 的哪个目录（飞牛影视或 Infuse 直接挂该目录）</label>
-            <div class="input-row">
-              <input id="setup-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" />
-              <button type="button" class="ghost btn-sm" data-action="folder-browse" data-scope="setup">选择目录</button>
-            </div>
-          </div>
-          <div id="folder-slot">${state.folderBrowser?.scope === "setup" ? renderFolderBrowserHtml() : ""}</div>
-          <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
-        `
-        : `
-          <div class="step-desc">手机打开 115 App 扫一下码，自动把找到的 4K / 1080P 影片存进网盘目录，飞牛影视或 Infuse 就能直接看。</div>
-          <div class="input-row">
-            <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="默认保存目录：/Cue影音" aria-label="115 保存目录" />
-            <button type="button" class="primary" data-action="qr-start" data-scope="setup">扫码绑定 115</button>
-          </div>
-          <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
-        `
+        ? renderConnectedDriveHtml(drive, rootVal, "setup")
+        : driveSetupPickerHtml(rootVal, "setup")
       : `
-          <div class="step-desc">不需要 115 也不需要 NAS。搜片和豆瓣追更都会自动整理好高清磁力链，点一下直接复制或唤起本机下载器。</div>
+          <div class="step-desc">不需要网盘也不需要 NAS。搜片和豆瓣追更都会自动整理好高清磁力链，点一下直接复制或唤起本机下载器。</div>
         `;
 
     contentEl.innerHTML = `
@@ -3466,6 +3514,7 @@ volumes:
               <div class="row-actions">
                 <button type="button" class="text-link" data-action="qr-start" data-scope="settings">换号重扫</button>
                 ${drive.kind === "p115" ? `<button type="button" class="text-link danger" data-action="unbind-115">退出 / 解绑 115</button>` : ""}
+                ${drive.kind === "quark" ? `<button type="button" class="text-link danger" data-action="unbind-drive">退出 / 解绑夸克</button>` : ""}
               </div>
             </div>
             <div class="stack">
@@ -3482,17 +3531,13 @@ volumes:
         `
         : `
           <div class="mode-panel">
-            <p class="step-desc">扫码直连 115 网盘，搜片和豆瓣想看自动离线入库，不需要装 CloudDrive2。</p>
-            <div class="input-row">
-              <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" aria-label="115 保存目录" />
-              <button type="button" class="primary btn-sm" data-action="qr-start" data-scope="settings">扫码绑定 115</button>
-            </div>
-            <div id="qr-slot">${state.qrScope === "settings" ? renderQrBlockHtml() : ""}</div>
+            <p class="step-desc">绑定夸克网盘后，搜片和豆瓣想看会自动转存入库；夸克没有磁力离线接口，走「分享链接转存」，需要配合夸克分享搜索源。</p>
+            ${driveSetupPickerHtml(rootVal, "settings")}
           </div>
         `
       : `
           <div class="mode-panel">
-            <p class="step-desc">纯复制磁力模式：不依赖 115 和 NAS，搜片和豆瓣监测都只提取高清磁力链，一键复制或唤起本机下载器。</p>
+            <p class="step-desc">纯复制磁力模式：不依赖网盘和 NAS，搜片和豆瓣监测都只提取高清磁力链，一键复制或唤起本机下载器。</p>
             ${
               d.mode === "magnet"
                 ? `<button type="button" class="ghost btn-sm" disabled>当前已是此模式</button>`
@@ -4191,6 +4236,27 @@ volumes:
         await loadState({ silent: false });
       } else if (action === "qr-start") {
         await startQrLogin(btn.dataset.scope || "settings", state.qrApp);
+      } else if (action === "quark-cookie-start") {
+        await bindQuarkByCookie(btn.dataset.scope || "settings");
+      } else if (action === "bind-115") {
+        state.setupMode = "115";
+        renderSetupView({ animate: false });
+      } else if (action === "unbind-drive") {
+        btn.disabled = true;
+        try {
+          await api("/api/cue/drive", { method: "DELETE" });
+          stopQrPoll();
+          state.qr = null;
+          state.folderBrowser = null;
+          await loadState({ silent: true });
+          state.settingsMode = state.data?.mode || "magnet";
+          refreshLiveSurfaces();
+          if (dialogEl.open) renderSettingsDialog();
+          else if (state.view === "setup") renderSetupView({ animate: false });
+          showToast("已解绑网盘，自动切回纯复制磁力模式");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "qr-retry") {
         await startQrLogin(state.qrScope || "settings", state.qrApp);
       } else if (action === "qr-cancel") {
