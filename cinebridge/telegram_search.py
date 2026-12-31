@@ -125,10 +125,17 @@ def _proxy_tuple(proxy_url: str):
 
 
 def resolve_proxy(config: dict) -> str:
-    """Pick an explicit proxy from config, else auto-detect when Telegram is blocked."""
+    """Pick an explicit proxy from config, else fall back to the system/env proxy.
+
+    Telegram is unreachable from mainland China in the plain case (connection timeout),
+    which the Fake-IP heuristic cannot see, so env vars are consulted unconditionally.
+    """
     explicit = str(config.get("proxy") or "").strip()
     if explicit:
         return explicit
+    env_proxy = _discover_system_http_proxy(allow_port_probe=False)
+    if env_proxy:
+        return env_proxy
     if _classify_resolved_ip("api.telegram.org") == "fake_ip":
         return _discover_system_http_proxy(allow_port_probe=True)
     return ""

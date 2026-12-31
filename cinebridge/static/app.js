@@ -3345,6 +3345,8 @@
       tgApiHash: $("#tg-api-hash", dialogContent)?.value,
       tgPhone: $("#tg-phone", dialogContent)?.value,
       tgProxy: $("#tg-proxy", dialogContent)?.value,
+      tgBotToken: $("#tg-bot-token", dialogContent)?.value,
+      tgOwnerId: $("#tg-owner-id", dialogContent)?.value,
       impTitle: $("#imp-title", dialogContent)?.value,
       impMagnet: $("#imp-magnet", dialogContent)?.value,
       cd2Url: $("#cd2-url", dialogContent)?.value,
@@ -3372,6 +3374,8 @@
       ["#tg-api-hash", snap.tgApiHash],
       ["#tg-phone", snap.tgPhone],
       ["#tg-proxy", snap.tgProxy],
+      ["#tg-bot-token", snap.tgBotToken],
+      ["#tg-owner-id", snap.tgOwnerId],
       ["#imp-title", snap.impTitle],
       ["#imp-magnet", snap.impMagnet],
       ["#cd2-url", snap.cd2Url],
@@ -3776,6 +3780,13 @@ volumes:
                   <input id="tg-code" class="input" type="text" placeholder="收到的验证码" />
                   <div class="btn-row">
                     <button type="button" class="primary btn-sm" data-action="tg-verify">完成登录</button>
+                  </div>
+                  <label class="field-label is-section">可选：用你自己的 Bot 收片名</label>
+                  <p class="help">在 @BotFather 建一个 bot 拿到 token 填这里。之后你私聊这个 bot 发片名，Cue 会用你的账号转发 /s 到资源群并回传夸克链接。</p>
+                  <input id="tg-bot-token" class="input" type="password" placeholder="bot token，形如 123456789:AA..." />
+                  <input id="tg-owner-id" class="input" type="text" placeholder="你的 Telegram 数字 ID（防止别人乱用）" />
+                  <div class="btn-row">
+                    <button type="button" class="secondary btn-sm" data-action="tg-save-bot">保存 Bot 配置</button>
                   </div>
                 </div>
               </div>
@@ -4332,6 +4343,25 @@ volumes:
           }
         } catch (err) {
           showToast(sanitizeUserErrorMessage(err, "Telegram 登录失败"));
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "tg-save-bot") {
+        btn.disabled = true;
+        try {
+          const botToken = ($("#tg-bot-token")?.value || "").trim();
+          const ownerIds = ($("#tg-owner-id")?.value || "").trim();
+          if (!botToken || !ownerIds) {
+            showToast("请填写 bot token 和你的 Telegram 数字 ID");
+            return;
+          }
+          const res = await api("/api/telegram/bot", {
+            method: "POST",
+            body: { bot_token: botToken, owner_ids: ownerIds },
+          });
+          showToast(`Bot @${res.bot_username || ""} 已保存，重启 Cue 后生效`);
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "保存 Bot 配置失败"));
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }

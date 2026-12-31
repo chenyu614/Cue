@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
@@ -54,6 +55,8 @@ from .core import (
 from .engine import DEFAULT_PUBLIC_GATEWAY, DRIVE_KINDS, Engine
 from .p115 import P115Direct, qr_image, qr_poll, qr_start
 from .quark import QuarkAuthError, QuarkDirect
+from .telegram_bot import parse_owner_ids
+from .telegram_search import resolve_proxy
 
 
 def _drive_adapter(connection):
@@ -451,6 +454,11 @@ class TelegramVerifyBody(Model):
     password: str = Field(default="", max_length=200)
 
 
+class TelegramBotBody(Model):
+    bot_token: str = Field(min_length=20, max_length=200)
+    owner_ids: str = Field(min_length=1, max_length=500)
+
+
 _COOKIE_SAFE = re.compile(r"[A-Za-z0-9_\-=;,.%/*+:@| ]+")
 
 
@@ -565,16 +573,54 @@ def create_app(
                 "当前为在线体验站（可直接搜片与复制 4K 磁力）；如需绑定私人夸克 / 115 网盘与豆瓣自动追更，请一行命令部署到你自己的电脑或飞牛 NAS"
             )
 
+    def _bot_intake_config() -> dict:
+        """Assemble the bot intake config from encrypted settings + the telegram source."""
+        token = store.get_secret_setting("tg_bot_token", "")
+        cfg: dict = {
+            "api_id": store.get_secret_setting("tg_api_id", ""),
+            "api_hash": store.get_secret_setting("tg_api_hash", ""),
+            "session": store.get_secret_setting("tg_session", ""),
+            "bot_token": token,
+            "owner_ids": parse_owner_ids(store.get_secret_setting("tg_owner_ids", "")),
+        }
+        tg_src = next((c for c in store.connections() if c["kind"] == "telegram"), None)
+        if tg_src is not None:
+            private = store.connection(tg_src["id"], private=True) or {}
+            cfg.update(private.get("config") or {})
+        return cfg
+
+    def _maybe_start_bot_intake(bot_state: dict) -> None:
+        """Start the bot long-poll thread when a bot token and group are configured."""
+        try:
+            from .telegram_bot import BotIntake
+
+            cfg = _bot_intake_config()
+            if not (cfg.get("bot_token") and cfg.get("chat")):
+                return
+            intake = BotIntake(cfg)
+        except Exception:
+            # Missing dependency or half-configured bot must not block startup.
+            return
+        bot_state["thread"] = threading.Thread(
+            target=intake.loop_forever, args=(bot_state["stop"],), daemon=True, name="cue-tg-bot"
+        )
+        bot_state["thread"].start()
+
     @asynccontextmanager
     async def lifespan(app):
         thread = None
+        bot_state = {"stop": threading.Event(), "thread": None}
         lockfile = None
         if worker:
             lockfile = acquire_instance_lock(store.directory / "worker.lock")
             thread = threading.Thread(target=engine.run, daemon=True, name="cinebridge-worker")
             thread.start()
+            _maybe_start_bot_intake(bot_state)
         yield
         engine.stop()
+        bot_state["stop"].set()
+        if bot_state["thread"]:
+            bot_state["thread"].join(timeout=3)
         if thread:
             thread.join(timeout=3)
         if lockfile:
@@ -1687,10 +1733,45 @@ def create_app(
         _guard_demo()
         session_str = store.get_secret_setting("tg_session", "")
         conns = [c for c in store.connections() if c["kind"] == "telegram"]
+        seen = store.get_secret_setting("tg_last_update", "")
         return {
             "logged_in": bool(session_str),
             "has_source": bool(conns),
             "chat": conns[0]["config"].get("chat", "") if conns else "",
+            "bot_configured": bool(store.get_secret_setting("tg_bot_token", "")),
+            "owner_ids": sorted(parse_owner_ids(store.get_secret_setting("tg_owner_ids", ""))),
+            "last_update": seen,
+        }
+
+    @app.post("/api/telegram/bot")
+    def api_tg_bot_save(body: TelegramBotBody):
+        """Save your own bot token + owner ids, then probe the bot via getMe."""
+        _guard_demo()
+        token = body.bot_token.strip()
+        if not re.fullmatch(r"\d{6,}:[A-Za-z0-9_-]{30,}", token):
+            raise ValueError("bot token 格式不对，应形如 123456789:AAxxxx")
+        owners = parse_owner_ids(body.owner_ids)
+        if not owners:
+            raise ValueError("请填写你的 Telegram 数字 ID，否则任何人发的消息都会被忽略")
+        info = {}
+        try:
+            with httpx.Client(
+                proxy=(resolve_proxy({}) or None), timeout=15, trust_env=False
+            ) as http:
+                r = http.get(f"https://api.telegram.org/bot{token}/getMe")
+                payload = r.json() if r.status_code == 200 else {}
+                if payload.get("ok"):
+                    info = payload.get("result") or {}
+                else:
+                    raise ValueError("bot token 无效或无法连接 Telegram")
+        except httpx.HTTPError:
+            raise ValueError("无法连接 Telegram，请检查服务器网络或代理设置") from None
+        store.set_secret_setting("tg_bot_token", token)
+        store.set_secret_setting("tg_owner_ids", ",".join(sorted(owners)))
+        return {
+            "ok": True,
+            "bot_username": info.get("username", ""),
+            "note": "重启 Cue 后机器人开始监听；之后直接私聊它发送片名即可",
         }
 
     @app.post("/api/115/qr/start")

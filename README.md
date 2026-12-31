@@ -24,6 +24,7 @@
 - **115 网盘原生扫码离线秒存**：手机 115 App 扫码直连自动创建离线下载任务，配合飞牛影视、极影视、绿联影视中心、VidHub、Infuse、Emby、Jellyfin、Plex 自动刮削中文海报墙、演职员表与字幕。
 - **夸克网盘分享转存入库（实验性）**：粘贴浏览器 Cookie 绑定夸克，自动把找到的影片转存进夸克目录；夸克同时绑定时优先于 115。注意：夸克没有开放磁力离线接口，只能用「分享链接转存」，需再配一个夸克分享搜索源（如自建 [Pansou](https://github.com/fish2018/pansou)，地址形如 `https://你的实例/api/search`）。
 - **Telegram 搜索群作为夸克片源**：很多中文 TG 群有搜索 bot，发 `/s 片名` 就推送夸克链接。Cue 可登录你的 Telegram 账号，自动发命令、读取 bot 回复并解析夸克链接直接转存。需要 `pip install -e ".[telegram]"`，并在 <https://my.telegram.org> 申请 `api_id` / `api_hash`。
+- **私聊自己的 Bot 发片名**：在 @BotFather 建一个 bot，把 token 和你的数字 ID 填进 Cue。之后你只要私聊这个 bot 发「流浪地球2」，Cue 会用你的账号把 `/s 流浪地球2` 转发到资源群，再把群里的夸克链接回传给你并自动入库。只有白名单里的账号会被响应。
 - **无 NAS / 无网盘同样可用**：一键切换为「纯复制磁力」模式，直接输出去重后的高清磁力链接交由本地 qBittorrent、Transmission、Aria2 或迅雷下载。
 
 ---
