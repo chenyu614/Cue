@@ -329,6 +329,10 @@
     qrPolling: false,
     qrSessionId: 0,
     folderBrowser: null,
+    // Container currently hosting the folder browser (settings panel or a result row).
+    folderBrowserSlot: null,
+    // Resource id awaiting a manual destination from the "存到…" picker.
+    saveToRid: "",
     folderReqSeq: 0,
     loadStateSeq: 0,
     lastFingerprint: "",
@@ -2632,6 +2636,10 @@
           } else {
             primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-115-bind">连接夸克 / 115</button>`;
           }
+          if (has115 && !matchedTask) {
+            // Optional manual placement (e.g. a Marvel collection) next to the auto route.
+            primaryBtn += `<button type="button" class="ghost btn-sm" data-action="save-to" data-rid="${esc(it.id)}">存到…</button>`;
+          }
           secondaryBtn = `<button type="button" class="text-link muted${copyBtnCls}" data-action="copy-magnet" data-rid="${esc(it.id)}" data-orig-label="复制磁力"${magAttr}${copyBtnDisabled}>${copyBtnLabel}</button>`;
         } else {
           primaryBtn = `<button type="button" class="primary btn-sm${copyBtnCls}" data-action="copy-magnet" data-rid="${esc(it.id)}" data-orig-label="复制磁力"${magAttr}${copyBtnDisabled}>${copyBtnLabel}</button>`;
@@ -3202,6 +3210,12 @@
   }
 
   async function openFolderBrowser(scope, path = "/") {
+    if (scope !== "save") {
+      // Leaving a per-result panel behind would keep refreshing a detached node.
+      state.folderBrowserSlot = null;
+      document.querySelectorAll(".save-to-panel").forEach((el) => el.remove());
+      state.saveToRid = "";
+    }
     const reqSeq = ++state.folderReqSeq;
     state.folderBrowser = { scope, path, folders: [], loading: true, error: "" };
     refreshFolderSlot();
@@ -3238,7 +3252,7 @@
   function renderFolderBrowserHtml() {
     const fb = state.folderBrowser;
     if (!fb) return "";
-    if (fb.loading) return `<div class="folder-picker"><div class="help">正在读取 115 目录...</div></div>`;
+    if (fb.loading) return `<div class="folder-picker"><div class="help">正在读取目录...</div></div>`;
     if (fb.error) return `<div class="folder-picker"><div class="help error">${esc(fb.error)}</div></div>`;
     const up = parentPath(fb.path);
     const items = fb.folders
@@ -3270,8 +3284,17 @@
   }
 
   function refreshFolderSlot() {
-    const slot = $("#folder-slot");
+    // Prefer an explicitly mounted container (e.g. the per-result "存到…" panel).
+    const slot = state.folderBrowserSlot?.isConnected
+      ? state.folderBrowserSlot
+      : $("#folder-slot");
     if (slot) slot.innerHTML = renderFolderBrowserHtml();
+  }
+
+  /** Open the folder browser inside a specific container, starting at `path`. */
+  async function browseInto(container, path) {
+    state.folderBrowserSlot = container;
+    await openFolderBrowser("save", path);
   }
 
   /* ---------- 两步极简引导视图（仅当 URL 显式 #setup 或从高级设置进入） ---------- */
@@ -4424,6 +4447,31 @@ volumes:
         if (btn.disabled) return;
         const picked = btn.dataset.path || "/Cue影音";
         const scope = state.folderBrowser?.scope || "settings";
+        if (scope === "save") {
+          // One-off placement: queue the resource into the picked folder, leave settings alone.
+          const rid = state.saveToRid || "";
+          state.folderReqSeq += 1;
+          state.folderBrowser = null;
+          state.saveToRid = "";
+          document.querySelectorAll(".save-to-panel").forEach((el) => el.remove());
+          if (!rid) return;
+          btn.disabled = true;
+          try {
+            const task = await api("/api/tasks", {
+              method: "POST",
+              body: { resource_id: rid, folder: picked },
+            });
+            if (task?.id) state.taskByRid.set(rid, task.id);
+            await loadState({ silent: true });
+            refreshLiveSurfaces();
+            showToast(`已提交到 ${picked}`);
+          } catch (err) {
+            showToast(sanitizeUserErrorMessage(err, "提交失败"));
+          } finally {
+            if (btn.isConnected) btn.disabled = false;
+          }
+          return;
+        }
         btn.disabled = true;
         try {
           if (state.data?.has_115) {
@@ -4448,7 +4496,13 @@ volumes:
       } else if (action === "folder-close") {
         state.folderReqSeq += 1;
         state.folderBrowser = null;
-        refreshFolderSlot();
+        if (state.folderBrowserSlot && !state.folderBrowserSlot.closest("#folder-slot")) {
+          state.folderBrowserSlot.remove();
+          state.folderBrowserSlot = null;
+          state.saveToRid = "";
+        } else {
+          refreshFolderSlot();
+        }
       } else if (action === "save-folder") {
         const root = ($("#settings-root-input")?.value || "").trim();
         if (!root || btn.disabled) return;
@@ -4606,6 +4660,26 @@ volumes:
           showToast("分类设置已保存");
         } catch (err) {
           showToast(sanitizeUserErrorMessage(err, "保存分类设置失败"));
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "save-to") {
+        btn.disabled = true;
+        try {
+          const rid = btn.dataset.rid || "";
+          state.saveToRid = rid;
+          // Mount the browser inside this result row instead of the settings panel.
+          const row = btn.closest("li.row-item");
+          document.querySelectorAll(".save-to-panel").forEach((el) => el.remove());
+          if (row) {
+            const panel = document.createElement("div");
+            panel.className = "save-to-panel";
+            row.appendChild(panel);
+            state.folderBrowser = { scope: "save", path: "/", folders: [], loading: true, error: "" };
+            const start = state.data?.drive?.config?.root || "/";
+            state.folderBrowserSlot = panel;
+            await browseInto(panel, start);
+          }
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }

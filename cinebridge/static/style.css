@@ -2188,3 +2188,14 @@ dialog > #toast {
   margin: 0;
   accent-color: var(--accent, #3b82f6);
 }
+
+/* Inline destination picker mounted under a search result row. */
+.save-to-panel {
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.save-to-panel .folder-picker {
+  margin-top: 0;
+}

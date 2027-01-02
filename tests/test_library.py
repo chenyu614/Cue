@@ -156,3 +156,72 @@ def test_api_categories_defaults_without_drive(tmp_path):
     got = client.get("/api/library/categories").json()
     assert got["drive"] is None
     assert got["categories"] == DEFAULT_CATEGORIES
+
+
+def test_manual_folder_via_tasks_api(tmp_path):
+    """The '存到…' picker passes an explicit folder and must win over auto routing."""
+    client = TestClient(create_app(tmp_path, worker=False))
+    store = Store(tmp_path)
+    store.save_connection(
+        {
+            "id": "q1",
+            "name": "夸克",
+            "kind": "quark",
+            "config": {
+                "cookie": "a=1",
+                "root": "/media",
+                "auto_category": "1",
+                "categories": {"movie": "电影"},
+            },
+        }
+    )
+    batch = store.cache_resources(
+        [
+            {
+                "title": "复仇者联盟4",
+                "name": "Avengers.Endgame.2019.2160p",
+                "share_url": "https://pan.quark.cn/s/marvel01",
+            }
+        ],
+        "src-1",
+    )
+    r = client.post(
+        "/api/tasks", json={"resource_id": batch[0]["id"], "folder": "/media/漫威宇宙"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["folder"].startswith("/media/漫威宇宙/")
+
+
+def test_auto_route_unchanged_by_manual_override(tmp_path):
+    """A manual save must not alter the configured auto routing for other titles."""
+    client = TestClient(create_app(tmp_path, worker=False))
+    store = Store(tmp_path)
+    store.save_connection(
+        {
+            "id": "q1",
+            "name": "夸克",
+            "kind": "quark",
+            "config": {
+                "cookie": "a=1",
+                "root": "/media",
+                "auto_category": "1",
+                "categories": {"movie": "电影"},
+            },
+        }
+    )
+    batch = store.cache_resources(
+        [
+            {"title": "沙丘2", "name": "Dune.2024.2160p", "share_url": "https://pan.quark.cn/s/dune02"},
+            {"title": "复联", "name": "Avengers.2012.2160p", "share_url": "https://pan.quark.cn/s/marvel02"},
+        ],
+        "src-1",
+    )
+    r = client.post("/api/tasks", json={"resource_id": batch[1]["id"], "folder": "/media/漫威宇宙"})
+    assert r.status_code == 200
+    r2 = client.post("/api/tasks", json={"resource_id": batch[0]["id"]})
+    assert r2.status_code == 200
+    assert r2.json()["folder"].startswith("/media/电影/")
+    # Stored config is untouched.
+    cfg = store.connection("q1", private=True)["config"]
+    assert cfg["root"] == "/media"
+    assert cfg["categories"] == {"movie": "电影"}
