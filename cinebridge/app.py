@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import hashlib
 import hmac
 import os
 import posixpath
@@ -598,6 +599,32 @@ def create_app(
     auth_failures: dict[str, dict[str, float | int]] = {}
     app.state.auth_failures = auth_failures
     static = Path(__file__).parent / "static"
+
+    index_cache: dict[str, object] = {"html": "", "stamp": None}
+
+    def _asset_stamp() -> str:
+        """Short fingerprint of the frontend bundle, used for cache busting."""
+        parts = []
+        for name in ("app.js", "style.css"):
+            try:
+                parts.append(str((static / name).stat().st_mtime_ns))
+            except OSError:
+                parts.append("0")
+        return hashlib.sha1(":".join(parts).encode()).hexdigest()[:10]
+
+    def _index_html() -> str:
+        """Serve index.html with ?v= pinned to the bundle fingerprint.
+
+        Static assets are cached for a day; without this the browser keeps running an
+        older app.js after an upgrade.
+        """
+        stamp = _asset_stamp()
+        if index_cache["stamp"] != stamp or not index_cache["html"]:
+            raw = (static / "index.html").read_text(encoding="utf-8")
+            raw = re.sub(r'(/static/[A-Za-z0-9_.-]+\.(?:js|css))\?v=[^"&]*', rf"\1?v={stamp}", raw)
+            index_cache["html"] = raw
+            index_cache["stamp"] = stamp
+        return str(index_cache["html"])
 
     def _auth_client_key(request: Request) -> str:
         client_ip = (request.client.host if request.client else "") or "unknown"
@@ -2035,7 +2062,7 @@ def create_app(
 
     @app.get("/")
     def index():
-        return FileResponse(static / "index.html")
+        return HTMLResponse(_index_html())
 
     app.mount("/static", StaticFiles(directory=static), name="static")
     app.add_middleware(_CollapseSlashesMiddleware)

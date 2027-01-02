@@ -4529,7 +4529,7 @@ volumes:
             await api("/api/cue/mode", { method: "POST", body: { mode: "115", setup_done: true } });
             await loadState({ silent: true });
             refreshLiveSurfaces();
-            showToast("已切换为 115 自动入库模式");
+            showToast(`已切换为${currentDriveLabel()}自动入库模式`);
           } else if (state.settingsMode === "magnet" && state.data?.mode !== "magnet") {
             await api("/api/cue/mode", { method: "POST", body: { mode: "magnet", setup_done: true } });
             await loadState({ silent: true });
@@ -4698,7 +4698,7 @@ volumes:
             const hit = (state.searchResults?.items || []).find((x) => x.id === rid);
             if (hit && task.info_hash) hit.info_hash = task.info_hash;
           }
-          // 局部原地立即变更为“正在存 115”，零滚动跳动
+          // 局部原地立即变更为“正在存…”，零滚动跳动
           if (btn.isConnected) {
             const badgeEl = document.createElement("span");
             badgeEl.className = "badge blue num";

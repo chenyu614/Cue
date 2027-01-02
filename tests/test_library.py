@@ -225,3 +225,19 @@ def test_auto_route_unchanged_by_manual_override(tmp_path):
     cfg = store.connection("q1", private=True)["config"]
     assert cfg["root"] == "/media"
     assert cfg["categories"] == {"movie": "电影"}
+
+
+def test_index_html_busts_static_cache(tmp_path):
+    """Assets are cached for a day, so / must pin ?v= to a bundle fingerprint.
+
+    A fixed version string left browsers running an old app.js after an upgrade.
+    """
+    import re
+
+    client = TestClient(create_app(tmp_path, worker=False))
+    r = client.get("/")
+    assert r.status_code == 200
+    stamps = re.findall(r"/static/(?:app\.js|style\.css)\?v=([0-9a-f]+)", r.text)
+    assert stamps, "index.html must carry a fingerprint query"
+    assert len(set(stamps)) == 1
+    assert "?v=2.1.0" not in r.text
