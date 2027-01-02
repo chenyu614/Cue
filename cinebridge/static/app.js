@@ -741,8 +741,8 @@
     return rest;
   }
 
-  function cleanMovieTitle(raw) {
-    let s = String(raw || "").trim();
+	  function cleanMovieTitle(raw) {
+	    let s = String(raw || "").trim();
     if (!s) return "未命名影片";
     s = s.replace(/\.torrent$/i, "").trim();
     s = stripLeadingForumIndex(s);
@@ -1362,6 +1362,16 @@
     return { byId, byHash, byCleanTitle };
   }
 
+  // Human label for the bound drive, so the UI never hard-codes 115.
+  function driveLabel(kind) {
+    const map = { quark: "夸克", p115: "115", cd2: "CD2" };
+    return map[kind] || "网盘";
+  }
+
+  function currentDriveLabel() {
+    return driveLabel(state.data?.drive?.kind);
+  }
+
   function buildFeaturedDeck() {
     const is115Mode = state.data?.mode === "115";
     const { byCleanTitle } = taskMaps();
@@ -1371,14 +1381,14 @@
       let metaText = `${f.year} · ${f.spec}`;
       if (is115Mode && matchedTask?.status === "completed") {
         statusTone = "ok";
-        metaText = `${f.year} · 已入库 115`;
+        metaText = `${f.year} · 已入库 ${driveLabel(state.data?.drive?.kind)}`;
       } else if (
         is115Mode &&
         matchedTask &&
         ["queued", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
       ) {
         statusTone = "blue";
-        metaText = `${f.year} · 正在存 115`;
+        metaText = `${f.year} · 正在存 ${driveLabel(state.data?.drive?.kind)}`;
       }
       return {
         key: f.key,
@@ -1432,14 +1442,14 @@
           matchedWl?.poster || localMatch?.poster || makeFallbackPoster(clean, t.year || matchedWl?.year);
 
         let statusTone = "ok";
-        let statusMeta = "已入库 115";
+        let statusMeta = `已入库 ${currentDriveLabel()}`;
         if (t.status === "downloading") {
           const pct = Math.round(t.progress || 0);
           statusTone = "blue";
           statusMeta = `正在入库 ${pct}%`;
         } else if (["queued", "submitting", "submitted", "downloaded"].includes(t.status)) {
           statusTone = "blue";
-          statusMeta = "正在入库 115";
+          statusMeta = `正在入库 ${currentDriveLabel()}`;
         } else if (t.status === "failed") {
           statusTone = "";
           statusMeta = "入库失败";
@@ -1481,7 +1491,7 @@
 
       if (is115Mode && linkedTask?.status === "completed") {
         statusTone = "ok";
-        statusMeta = "已入库 115";
+        statusMeta = `已入库 ${currentDriveLabel()}`;
       } else if (w.status === "ready_magnet" && w.best_magnet) {
         const rTag = formatRes(w.best_resolution);
         statusTone = "ok";
@@ -1549,18 +1559,18 @@
       if (d.mode === "115") {
         if (d.has_115) {
           modeDot.classList.add("ok");
-          const acct = d.drive?.config?.account || d.drive?.name || "115";
-          modeLabel.textContent = "115 自动入库";
+          const acct = d.drive?.config?.account || d.drive?.name || driveLabel(d.drive?.kind);
+          modeLabel.textContent = `${driveLabel(d.drive?.kind)} 自动入库`;
           modePill.title = `${acct} · 保存到 ${d.drive?.config?.root || "/Cue影音"}`;
         } else {
           modeDot.classList.add("warn");
-          modeLabel.textContent = "连接 115";
-          modePill.title = "点击扫码连接 115 网盘或切换纯复制磁力";
+          modeLabel.textContent = "连接夸克 / 115";
+          modePill.title = "点击连接夸克 / 115 网盘，或切换纯复制磁力";
         }
       } else {
         modeDot.classList.add("blue");
         modeLabel.textContent = "纯复制磁力";
-        modePill.title = "当前为纯复制磁力模式 · 点击可连接 115 网盘";
+        modePill.title = "当前为纯复制磁力模式 · 点击可连接夸克 / 115 网盘";
       }
     }
 
@@ -1583,7 +1593,7 @@
     }
 
     if (d.demo_mode) {
-      syncDoubanTopBtn.textContent = "绑定豆瓣 / 115";
+      syncDoubanTopBtn.textContent = `绑定豆瓣 / ${currentDriveLabel()}`;
       syncDoubanTopBtn.title = "一行命令部署到你的电脑或飞牛 NAS 即可绑定私人账号";
     } else if (d.douban) {
       const disp = doubanDisplayName(d.douban);
@@ -1605,7 +1615,7 @@
     if (openSheetLabel && openSheetBtn) {
       if (d.mode === "115") {
         openSheetLabel.textContent = "列表 / 任务";
-        openSheetBtn.title = "查看豆瓣想看列表与 115 入库任务";
+        openSheetBtn.title = `查看豆瓣想看列表与${currentDriveLabel()}入库任务`;
       } else {
         openSheetLabel.textContent = "列表";
         openSheetBtn.title = "查看想看片单列表";
@@ -1628,10 +1638,10 @@
       if (d.mode === "115") {
         const completedCount = (d.tasks || []).filter((t) => t.status === "completed").length;
         if (d.douban) {
-          return `${doubanDisplayName(d.douban)} 的豆瓣想看 ${wlCount} 部 · 已入 115 网盘 ${completedCount} 部`;
+          return `${doubanDisplayName(d.douban)} 的豆瓣想看 ${wlCount} 部 · 已入${currentDriveLabel()}网盘 ${completedCount} 部`;
         }
         if (completedCount > 0) {
-          return `我的片库 · 已入 115 网盘 ${completedCount} 部`;
+          return `我的片库 · 已入${currentDriveLabel()}网盘 ${completedCount} 部`;
         }
         return "绑定豆瓣或存入影片后，你的私人海报墙会自动呈现在这里";
       }
@@ -1651,8 +1661,8 @@
     }
     if (d.mode === "115") {
       return d.has_115
-        ? "在豆瓣点一下「想看」，自动收 4K / 1080P 高清片存入 115 网盘"
-        : "点海报即刻搜 4K 高清片；连接 115 后可全自动离线入库";
+        ? `在豆瓣点一下「想看」，自动收 4K / 1080P 高清片存入${currentDriveLabel()}网盘`
+        : `点海报即刻搜 4K 高清片；连接网盘后可全自动入库`;
     }
     return "点任意海报即刻搜 4K / 1080P 高清片源，一键复制磁力链";
   }
@@ -2610,17 +2620,17 @@
 
         if (mode === "115") {
           if (matchedTask && matchedTask.status === "completed") {
-            primaryBtn = `<span class="badge ok">已入库 115</span>`;
+            primaryBtn = `<span class="badge ok">已入库 ${driveLabel(d.drive?.kind)}</span>`;
           } else if (
             matchedTask &&
             ["queued", "submitting", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
           ) {
             const pct = matchedTask.status === "downloading" ? ` ${Math.round(matchedTask.progress || 0)}%` : "";
-            primaryBtn = `<span class="badge blue num">正在存 115${pct}</span>`;
+            primaryBtn = `<span class="badge blue num">正在存 ${driveLabel(d.drive?.kind)}${pct}</span>`;
           } else if (has115) {
-            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-115" data-rid="${esc(it.id)}">存 115</button>`;
+            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-115" data-rid="${esc(it.id)}">存到${driveLabel(d.drive?.kind)}</button>`;
           } else {
-            primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-115-bind">连接 115</button>`;
+            primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-115-bind">连接夸克 / 115</button>`;
           }
           secondaryBtn = `<button type="button" class="text-link muted${copyBtnCls}" data-action="copy-magnet" data-rid="${esc(it.id)}" data-orig-label="复制磁力"${magAttr}${copyBtnDisabled}>${copyBtnLabel}</button>`;
         } else {
@@ -2712,10 +2722,10 @@
 
         if (is115Mode && linked) {
           if (linked.status === "completed") {
-            badge = `<span class="badge ok">已入库 115</span>`;
+            badge = `<span class="badge ok">已入库 ${driveLabel(d.drive?.kind)}</span>`;
             extraBtn = `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`;
           } else if (["queued", "submitting", "submitted", "downloading", "downloaded"].includes(linked.status)) {
-            badge = `<span class="badge blue">正在存 115</span>`;
+            badge = `<span class="badge blue">正在存 ${driveLabel(d.drive?.kind)}</span>`;
             extraBtn = "";
           }
         } else if (w.status === "ready_magnet" && w.best_magnet) {
@@ -2765,7 +2775,7 @@
       if (d.demo_mode) {
         bodyHtml = `
           <div class="empty-row">
-            <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与 115 网盘全自动入库。</span>
+            <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与网盘全自动入库。</span>
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
           </div>
         `;
@@ -2815,7 +2825,7 @@
           let subInfoHtml = `<span>${esc(t.folder || t.message || "")}</span>`;
 
           if (t.status === "completed") {
-            badge = `<span class="badge ok">已入库 115</span>`;
+            badge = `<span class="badge ok">已入库 ${driveLabel(d.drive?.kind)}</span>`;
             actions = `
               <button type="button" class="text-link muted" data-action="focus-on-stage" data-key="task-${esc(t.id)}" data-clean="${esc(cleanMovieTitle(t.title).toLowerCase())}">舞台定位</button>
               <button type="button" class="text-link muted" data-action="task-delete" data-tid="${esc(t.id)}">移除记录</button>
@@ -2830,7 +2840,7 @@
           } else if (t.status === "failed") {
             badge = `<span class="badge danger">失败</span>`;
             // 优先醒目展示真实 115 错误原因，不再被 t.folder 短路吞掉
-            subInfoHtml = `<span class="task-err-text">${esc(t.message || "提交失败，请检查 115 登录态或离线配额")}</span>`;
+            subInfoHtml = `<span class="task-err-text">${esc(t.message || "提交失败，请检查网盘登录态或配额")}</span>`;
             actions = `
               <button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(t.id)}">重试</button>
               <button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>
@@ -2859,7 +2869,7 @@
 
       bodyHtml = taskRows
         ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${taskRows}</ul>`
-        : `<div class="empty-row">暂无 115 入库记录，搜到影片点“存 115”后会出现在这里。</div>`;
+        : `<div class="empty-row">暂无入库记录，搜到影片点“存到${currentDriveLabel()}”后会出现在这里。</div>`;
     }
 
     const headerTitle = is115Mode ? "我的片单与入库" : "我的想看片单";
@@ -2867,7 +2877,7 @@
       ? `
         <div class="segmented compact" role="tablist">
           <button type="button" class="${isWl ? "active" : ""}" data-action="sheet-tab" data-tab="watchlist">豆瓣想看 (${wl.length})</button>
-          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">115 入库 (${tasks.length})</button>
+          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">入库记录 (${tasks.length})</button>
         </div>
       `
       : `<span class="drawer-sub num">${sub ? `共 ${wl.length} 部` : ""}</span>`;
@@ -3024,6 +3034,35 @@
 
   function driveMeta(kind) {
     return DRIVE_META[kind] || { label: "网盘", saveHint: "影片保存到哪个目录", unbind: "unbind-115", rebind: "qr-start" };
+  }
+
+  // Category routing: map Cue's inferred types onto the user's own folders.
+  function renderCategorySettingsHtml(d) {
+    const cats = d.drive?.config?.categories || {};
+    const autoOn = String(d.drive?.config?.auto_category ?? "1") === "1";
+    const field = (key, label, ph) => `
+      <div class="input-row">
+        <label class="field-label" style="min-width:64px;margin:0" for="cat-${key}">${label}</label>
+        <input id="cat-${key}" class="input" type="text" value="${esc(cats[key] || "")}" placeholder="${esc(ph)}" />
+      </div>`;
+    return `
+      <div class="sub-block">
+        <label class="field-label is-section">自动分类入库</label>
+        <p class="help">按豆瓣类型 / 片名特征自动选下面这些子目录（相对上面的保存目录）。留空则该类型直接存到保存目录。</p>
+        <div class="stack">
+          ${field("movie", "电影", "电影")}
+          ${field("tv", "剧集", "剧集")}
+          ${field("anime", "动漫", "动漫")}
+          <label class="row-check">
+            <input id="cat-auto" type="checkbox" ${autoOn ? "checked" : ""} />
+            <span>启用自动分类（关闭后所有影片都存到保存目录）</span>
+          </label>
+          <div class="btn-row">
+            <button type="button" class="primary btn-sm" data-action="save-categories">保存分类设置</button>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   function renderConnectedDriveHtml(drive, rootVal, scope) {
@@ -3280,7 +3319,7 @@
           <h2 class="step-title">片子找到后放哪里</h2>
           <p class="step-desc">有 115 网盘走全自动入库；没有网盘就走纯复制磁力模式，界面清爽无多余提示。</p>
           <div class="segmented" role="tablist" aria-label="保存方式">
-            <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="setup-mode" data-mode="115">115 网盘全自动</button>
+            <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="setup-mode" data-mode="115">网盘全自动</button>
             <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="setup-mode" data-mode="magnet">纯复制磁力</button>
           </div>
           <div class="mode-panel">${driveBlock}</div>
@@ -3555,6 +3594,7 @@ volumes:
             </div>
             <div id="folder-slot">${state.folderBrowser?.scope === "settings" ? renderFolderBrowserHtml() : ""}</div>
             <div id="qr-slot">${state.qrScope === "settings" ? renderQrBlockHtml() : ""}</div>
+            ${renderCategorySettingsHtml(d)}
           </div>
         `
         : `
@@ -3657,7 +3697,7 @@ volumes:
             <h3 class="setting-title">2. 影片去向</h3>
           </div>
           <div class="segmented" role="tablist" aria-label="影片去向">
-            <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="settings-mode" data-mode="115">115 网盘全自动</button>
+            <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="settings-mode" data-mode="115">网盘全自动</button>
             <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="settings-mode" data-mode="magnet">纯复制磁力</button>
           </div>
           ${modeSection}
@@ -3787,7 +3827,7 @@ volumes:
                 <input id="imp-title" class="input" type="text" placeholder="片名，例如 沙丘 2 2024" required />
                 <input id="imp-magnet" class="input" type="text" placeholder="magnet:?xt=urn:btih:..." required />
                 <div class="btn-row">
-                  <button type="submit" class="ghost btn-sm">${d.mode === "115" && d.has_115 ? "存到 115" : "保存到本地列表"}</button>
+                  <button type="submit" class="ghost btn-sm">${d.mode === "115" && d.has_115 ? `存到${driveLabel(d.drive?.kind)}` : "保存到本地列表"}</button>
                 </div>
               </form>
             </div>
@@ -4546,13 +4586,39 @@ volumes:
           drawerContent.innerHTML = renderSearchDrawerHtml(true);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
+      } else if (action === "save-categories") {
+        btn.disabled = true;
+        try {
+          const rootInput = $("#settings-root-input");
+          const body = {
+            root: (rootInput?.value || "").trim() || state.data?.drive?.config?.root || "/media",
+            categories: {
+              movie: ($("#cat-movie")?.value || "").trim(),
+              tv: ($("#cat-tv")?.value || "").trim(),
+              anime: ($("#cat-anime")?.value || "").trim(),
+            },
+            auto_category: Boolean($("#cat-auto")?.checked),
+          };
+          await api("/api/library/categories", { method: "POST", body });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ openAdvanced: true });
+          showToast("分类设置已保存");
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "保存分类设置失败"));
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "save-115") {
         const rid = btn.dataset.rid;
         btn.disabled = true;
         const oldText = btn.textContent;
         btn.textContent = "提交中…";
         try {
-          const task = await api("/api/tasks", { method: "POST", body: { resource_id: rid } });
+          const body = { resource_id: rid };
+          const picked = btn.dataset.folder || "";
+          if (picked) body.folder = picked;
+          const task = await api("/api/tasks", { method: "POST", body });
           if (task?.id && rid) {
             state.taskByRid.set(rid, task.id);
             const hit = (state.searchResults?.items || []).find((x) => x.id === rid);
@@ -4562,18 +4628,18 @@ volumes:
           if (btn.isConnected) {
             const badgeEl = document.createElement("span");
             badgeEl.className = "badge blue num";
-            badgeEl.textContent = "正在存 115";
+            badgeEl.textContent = `正在存 ${currentDriveLabel()}`;
             btn.replaceWith(badgeEl);
           }
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          showToast("已提交到 115 离线下载");
+          showToast(picked ? `已提交到 ${picked}` : `已提交到${currentDriveLabel()}`);
         } catch (err) {
           if (btn.isConnected) {
             btn.disabled = false;
             btn.textContent = oldText;
           }
-          showToast(sanitizeUserErrorMessage(err, "提交 115 失败"));
+          showToast(sanitizeUserErrorMessage(err, "提交失败"));
         }
       } else if (action === "copy-magnet") {
         const rid = btn.dataset.rid;
@@ -5005,7 +5071,7 @@ volumes:
           await api("/api/tasks", { method: "POST", body: { resource_id: item.id } });
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          showToast("已提交到 115 离线下载");
+          showToast(picked ? `已提交到 ${picked}` : `已提交到${currentDriveLabel()}`);
         } else {
           showToast("已保存到本地索引，搜片时可直接找到");
         }

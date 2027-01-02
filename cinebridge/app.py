@@ -53,6 +53,7 @@ from .core import (
     torrent_magnet,
 )
 from .engine import DEFAULT_PUBLIC_GATEWAY, DRIVE_KINDS, Engine
+from .library import DEFAULT_CATEGORIES, DEFAULT_CATEGORY_ROOT, parse_categories
 from .p115 import P115Direct, qr_image, qr_poll, qr_start
 from .quark import QuarkAuthError, QuarkDirect
 
@@ -440,6 +441,12 @@ class QuarkCookieBody(Model):
     root: str = "/Cue影音"
 
 
+class CategoryBody(Model):
+    root: str = Field(default="/media", max_length=300)
+    categories: dict[str, str] = Field(default_factory=dict)
+    auto_category: bool = True
+
+
 class TelegramCodeBody(Model):
     api_id: str = Field(min_length=1, max_length=20)
     api_hash: str = Field(min_length=10, max_length=100)
@@ -481,6 +488,8 @@ class Import(Model):
 class Task(Model):
     resource_id: str
     downloader_id: str = ""
+    # Manual destination override; empty means "use the category routing".
+    folder: str = ""
 
 
 class RetryOptions(Model):
@@ -939,9 +948,11 @@ def create_app(
                 raise ValueError("不支持的 115 配置字段")
             cfg["root"] = normalize_cloud_path(cfg.get("root"), default="/Cue影音")
         elif body.kind == "quark":
-            if set(cfg) - {"cookie", "root", "account", "uid"}:
+            if set(cfg) - {"cookie", "root", "account", "uid", "auto_category", "categories"}:
                 raise ValueError("不支持的夸克配置字段")
-            cfg["root"] = normalize_cloud_path(cfg.get("root"), default="/Cue影音")
+            cfg["root"] = normalize_cloud_path(cfg.get("root"), default="/media")
+            cfg["auto_category"] = "1" if str(cfg.get("auto_category", "1")) == "1" else "0"
+            cfg["categories"] = parse_categories(cfg.get("categories")) or {}
         elif body.kind == "quark_share":
             if set(cfg) - {"url", "token"}:
                 raise ValueError("夸克分享搜索源仅支持服务地址和可选令牌")
@@ -1051,7 +1062,7 @@ def create_app(
     def task_create(body: Task):
         _guard_demo()
         try:
-            task = engine.enqueue_resource(body.resource_id, body.downloader_id)
+            task = engine.enqueue_resource(body.resource_id, body.downloader_id, folder=body.folder)
             engine.wake()
             return task
         except Exception as exc:
@@ -1764,6 +1775,54 @@ def create_app(
             return {"path": norm_path, "current_root": full["config"].get("root", "/Cue影音"), "folders": items}
         finally:
             adapter.close()
+
+    @app.get("/api/library/categories")
+    def api_library_categories():
+        """Current category routing: base folder, per-type mapping, and on/off."""
+        _guard_demo()
+        drive = _active_drive()
+        if not drive:
+            return {
+                "root": DEFAULT_CATEGORY_ROOT,
+                "categories": DEFAULT_CATEGORIES,
+                "auto_category": True,
+                "drive": None,
+            }
+        full = store.connection(drive["id"], private=True) or {}
+        cfg = full.get("config") or {}
+        return {
+            "root": cfg.get("root", DEFAULT_CATEGORY_ROOT),
+            "categories": dict(DEFAULT_CATEGORIES, **(cfg.get("categories") or {})),
+            "auto_category": str(cfg.get("auto_category", "1")) == "1",
+            "drive": {"id": full.get("id"), "kind": full.get("kind")},
+        }
+
+    @app.post("/api/library/categories")
+    def api_library_categories_save(body: CategoryBody):
+        _guard_demo()
+        drive = _active_drive()
+        if not drive:
+            raise ValueError("请先绑定网盘")
+        mapping = parse_categories(body.categories)
+        with engine.lock:
+            latest = store.connection(drive["id"], private=True)
+            if not latest or latest.get("broken"):
+                raise ValueError("网盘连接无效，请重新绑定")
+            cfg = dict(
+                latest["config"],
+                root=normalize_cloud_path(body.root, default=DEFAULT_CATEGORY_ROOT),
+                auto_category="1" if body.auto_category else "0",
+                categories=mapping,
+            )
+            return store.save_connection(
+                {
+                    "id": latest["id"],
+                    "name": latest["name"],
+                    "kind": latest["kind"],
+                    "config": cfg,
+                    "enabled": True,
+                }
+            )
 
     @app.post("/api/115/folder")
     def api_115_set_folder(body: P115FolderBody):

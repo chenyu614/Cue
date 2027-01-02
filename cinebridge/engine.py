@@ -19,7 +19,8 @@ from .connectors import (
     choose_candidate,
     safe_poster_url,
 )
-from .core import is_safe_user_error, normalize_magnet
+from .core import is_safe_user_error, normalize_cloud_path, normalize_magnet
+from .library import category_path, infer_category
 from .p115 import P115AuthError, P115Direct
 from .quark import QuarkAuthError, QuarkDirect
 
@@ -225,7 +226,8 @@ class Engine:
                         cached_item["info_hash"] = h
         return magnet
 
-    def enqueue_resource(self, rid, downloader_id=""):
+    def enqueue_resource(self, rid, downloader_id="", folder=""):
+        """Queue a resource. ``folder`` overrides the category routing (manual pick)."""
         if not downloader_id:
             choices = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
             if choices:
@@ -235,9 +237,21 @@ class Engine:
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             raise ValueError("请选择有效资源和已启用的网盘连接")
         payload = self.resolve_for_drive(rid, c)
-        return self.store.enqueue(
-            item["title"], payload, c["id"], c["config"].get("root", "/Cue影音")
-        )
+        root = self.save_root_for(c, item, folder_hint=folder)
+        return self.store.enqueue(item["title"], payload, c["id"], root)
+
+    def save_root_for(self, connection, item=None, folder_hint: str = "") -> str:
+        """Pick the destination folder: explicit manual choice, else the category route."""
+        if folder_hint:
+            return normalize_cloud_path(folder_hint, default="/")
+        base = connection["config"].get("root", "/media")
+        if str(connection["config"].get("auto_category", "1")) != "1":
+            return base
+        cfg = connection["config"]
+        title = str((item or {}).get("title") or "")
+        name = str((item or {}).get("name") or "")
+        category = infer_category(cfg.get("_genres", ""), title, name)
+        return category_path(base, cfg.get("categories"), category)
 
     @staticmethod
     def _preferred_drive(choices):
@@ -700,12 +714,15 @@ class Engine:
         c = self.store.connection(downloader_id, private=True)
         if not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             return 0
-        root = c["config"].get("root", "/Cue影音")
         promoted = 0
         for row in self.store.watchlist():
             if row["status"] != "ready_magnet" or not row.get("best_magnet"):
                 continue
             try:
+                root = self.save_root_for(
+                    c,
+                    {"title": row["title"], "name": row.get("best_name", "")},
+                )
                 task = self.store.enqueue(row["title"], row["best_magnet"], downloader_id, root)
                 with self.store.db() as db:
                     db.execute(

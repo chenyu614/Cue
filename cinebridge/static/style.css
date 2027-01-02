@@ -2164,3 +2164,27 @@ dialog > #toast {
     inset: auto auto 12px 50%;
   }
 }
+
+/* Separates an optional sub-section inside a settings block. */
+.field-label.is-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
+}
+
+/* Inline checkbox row used by settings toggles. */
+.row-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-strong);
+  cursor: pointer;
+}
+
+.row-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent, #3b82f6);
+}
